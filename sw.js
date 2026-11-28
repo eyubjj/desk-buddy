@@ -1,7 +1,7 @@
 // Desk Buddy service worker: app shell cached. data.json is AES-GCM ciphertext
 // (network-first, offline fallback). Decryption happens in the page only; nothing
 // decrypted is ever written to this cache.
-const CACHE = "deskbuddy-b75414edc2";
+const CACHE = "deskbuddy-75f06f4031";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
   "vendor/gsap.min.js", "fonts/mona-sans-latin-standard-normal.woff2"];
 self.addEventListener("install", e => {

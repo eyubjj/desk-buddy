@@ -174,7 +174,7 @@ async function load() {
     } catch (e2) { ENVELOPE = ENVELOPE || null; }
   }
   OFFLINE = offline;
-  if (!ENVELOPE) { UNLOCKED = false; DATA = null; setFresh(); render(); return; }
+  if (!ENVELOPE) { UNLOCKED = false; DATA = null; setFresh(); render(); BOOTING = false; return; }
   try {
     const key = await importStoredKey();
     if (key) {
@@ -182,7 +182,8 @@ async function load() {
       const same = UNLOCKED && DATA && DATA.generated_utc === fresh.generated_utc;
       DATA = fresh; UNLOCKED = true;
       setFresh();
-      if (!same) render();
+      if (!same) render(BOOTING ? {fade: true} : {});
+      BOOTING = false;
       if (!offline) loadSwitch();
       return;
     }
@@ -190,7 +191,7 @@ async function load() {
     localStorage.removeItem(KEY_STORE);
     localStorage.removeItem(KDF_STORE);
   }
-  UNLOCKED = false; DATA = null; setFresh(); render();
+  UNLOCKED = false; DATA = null; setFresh(); render(BOOTING ? {fade: true} : {}); BOOTING = false;
 }
 async function loadSwitch() {
   try {
@@ -265,7 +266,7 @@ function chart(eq, start) {
 }
 function readoutIdle() {
   const eq = DATA.account.equity, n = eq.length - 1;
-  return n > 0 ? `${n} closed trade${n === 1 ? "" : "s"} since ${esc(shortDate(eq[0].t || eq[1].t))}. Drag the chart to see each one.` : "";
+  return n > 0 ? `${n} closed trade${n === 1 ? "" : "s"} since ${esc(shortDate(eq[0].t || eq[1].t))}. Drag to inspect.` : "";
 }
 function bindChart() {
   const svg = $("#eq"), ro = $("#readout");
@@ -305,7 +306,7 @@ function switchOn() {
 }
 function switchCopy() {
   const on = switchOn();
-  let p = on ? "Turn off to stop new entries. Open trades keep their exits." : "Bots won't open trades. Open trades still close on their own rules.";
+  let p = on ? "Turn off to pause new entries. Open trades keep their exits." : "No new entries. Open trades still close on their rules.";
   if (SWITCH_STATE === "failed") p += " Couldn't check the latest state.";
   return {on, t: on ? "New trades allowed" : "New trades paused", p};
 }
@@ -334,12 +335,12 @@ function home() {
   const latest = DATA.feed.slice(0, 4);
   return `
   <section class="acct" aria-label="Account">
-    <div class="acct-head"><span class="badge ${live ? "live" : "paper"}">${live ? "Real money" : "Paper money"}</span><span>${live ? "Live account" : "Practice account"}</span></div>
+    <div class="acct-head"><span class="badge ${live ? "live" : "paper"}">${live ? "Real money" : "Paper"}</span><span>${live ? "Live account" : "Demo account"}</span></div>
     <span class="sr">Balance ${money(a.balance)}</span>
     <div class="bal" id="bal" aria-hidden="true">${balHTML(a.balance)}</div>
     <div class="figs">
       <div class="fig"><span>Today</span><b id="today" class="${signCls(t)}">${money(t, true)}</b></div>
-      <div class="fig"><span>Since start</span><b class="${signCls(diff)}">${money(diff, true)}</b></div>
+      <div class="fig"><span>Since start</span><b id="since" class="${signCls(diff)}">${money(diff, true)}</b></div>
     </div>
     ${lastTxt ? `<p class="lastday">${lastTxt}</p>` : ""}
     ${chart(a.equity, a.start)}
@@ -361,14 +362,14 @@ function home() {
 function homeEntrance() {
   const a = DATA.account, bal = $("#bal"), today = $("#today"), t = todayChange();
   if (!moving() || !bal) return;
-  const o = {v: a.start}, d = {v: 0};
-  bal.innerHTML = balHTML(o.v); if (today) today.textContent = money(0, true);
-  const tl = G.timeline({defaults: {ease: "power3.out"}, onComplete: () => { bal.innerHTML = balHTML(a.balance); if (today) today.textContent = money(t, true); }});
+  const o = {v: a.start}, d = {v: 0}, since = $("#since"), diff = a.balance - a.start;
+  bal.innerHTML = balHTML(o.v); if (today) today.textContent = money(0, true); if (since) since.textContent = money(0, true);
+  const tl = G.timeline({defaults: {ease: "power3.out"}, onComplete: () => { bal.innerHTML = balHTML(a.balance); if (today) today.textContent = money(t, true); if (since) since.textContent = money(diff, true); }});
   tl.from(".acct-head", {autoAlpha: 0, y: 6, duration: .35})
     .from(".bal", {autoAlpha: 0, y: 12, duration: .5}, "<.05")
     .to(o, {v: a.balance, duration: 1.15, onUpdate: () => bal.innerHTML = balHTML(o.v)}, "<")
     .from(".figs", {autoAlpha: 0, y: 6, duration: .4}, "<.15")
-    .to(d, {v: t, duration: .95, onUpdate: () => today && (today.textContent = money(d.v, true))}, "<");
+    .to(d, {v: 1, duration: .95, onUpdate: () => { if (today) today.textContent = money(t * d.v, true); if (since) since.textContent = money(diff * d.v, true); }}, "<");
   if ($("#rvr")) tl.fromTo("#rvr", {scaleX: 0}, {scaleX: 1, duration: 1.1, ease: "power2.inOut", transformOrigin: "0% 50%"}, "<.05");
   tl.from(".home-rest", {autoAlpha: 0, y: 10, duration: .5, clearProps: "transform,opacity,visibility"}, "-=.7");
   track(tl);
@@ -412,7 +413,7 @@ function placeThumb(animate) {
   const seg = $(".seg"); if (!seg) return;
   const btn = seg.querySelector(`[data-f="${FILTER}"]`), th = seg.querySelector(".thumb");
   th.style.width = btn.offsetWidth + "px";
-  if (animate && moving()) G.to(th, {x: btn.offsetLeft, duration: .45, ease: "back.out(1.3)"});
+  if (animate && moving()) G.to(th, {x: btn.offsetLeft, duration: .34, ease: "power3.out"});
   else if (G) G.set(th, {x: btn.offsetLeft}); else th.style.transform = `translateX(${btn.offsetLeft}px)`;
 }
 function bindFeed() {
@@ -422,9 +423,13 @@ function bindFeed() {
     FILTER = b.dataset.f;
     $$("[data-f]").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === FILTER));
     placeThumb(true);
-    $("#feedlist").innerHTML = feedList();
-    if (moving()) track(G.from($$("#feedlist .row, #feedlist .day, #feedlist .empty").slice(0, 14),
-      {autoAlpha: 0, y: 6, duration: .28, stagger: .022, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+    const list = $("#feedlist");
+    if (!moving()) { list.innerHTML = feedList(); return; }
+    G.killTweensOf(list);
+    track(G.to(list, {autoAlpha: 0, duration: .1, ease: "power1.in", onComplete: () => {
+      list.innerHTML = feedList();
+      track(G.to(list, {autoAlpha: 1, duration: .22, ease: "power2.out", clearProps: "opacity,visibility"}));
+    }}));
   });
 }
 
@@ -447,7 +452,7 @@ function botCard(b) {
 }
 function bots() {
   const active = DATA.bots.filter(b => b.status !== "retired"), retired = DATA.bots.filter(b => b.status === "retired");
-  return `<h1 class="page-title">Bots</h1><p class="page-sub">What's running, what's being tested, and what's retired.</p>
+  return `<h1 class="page-title">Bots</h1><p class="page-sub">Running, in testing, and retired.</p>
     <div>${active.map(botCard).join("")}</div>
     ${retired.length ? `<h2 class="sec">Retired</h2><div class="bots-retired">${retired.map(botCard).join("")}</div>` : ""}`;
 }
@@ -467,18 +472,29 @@ function learn() {
   <p class="foot">Desk Buddy is read-only. It can't buy, sell or move money.</p>`;
 }
 
+/* ---------- skeleton (shown while the saved key decrypts the desk) ---------- */
+function skeleton() {
+  const row = `<div class="sk-row"><span class="sk sk-dot"></span><span class="sk sk-line"></span><span class="sk sk-line s"></span></div>`;
+  return `<div class="sk-wrap" aria-busy="true" aria-label="Loading the desk">
+    <span class="sk sk-badge"></span><span class="sk sk-bal"></span>
+    <div class="sk-figs"><span class="sk sk-fig"></span><span class="sk sk-fig"></span></div>
+    <span class="sk sk-chart"></span><span class="sk sk-ctl"></span>
+    <div style="margin-top:36px">${row}${row}${row}</div></div>`;
+}
+let BOOTING = false;
+
 /* ---------- lock ---------- */
 function lockScreen() {
   if (!ENVELOPE) return `<div class="lockwrap"><div class="lockico">${LOCK}</div>
     <h1>Can't reach the desk</h1><p>No connection, and no saved copy on this phone yet. Connect to the internet and try again.</p>
     <button class="btn" id="retry" type="button">Try again</button></div>`;
   return `<div class="lockwrap"><div class="lockico">${LOCK}</div>
-    <h1>Desk Buddy is locked</h1><p>Enter your passcode to see the desk.</p>
+    <h1>Locked</h1><p>Enter your passcode.</p>
     <label class="sr" for="code">Passcode</label>
     <input id="code" class="field" type="text" inputmode="text" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Passcode" enterkeyhint="go">
     <p id="lockerr" class="err" role="alert"></p>
     <button class="btn" id="unlock" type="button">Unlock</button>
-    <p class="fine">Stays unlocked on this phone until you lock it in Settings.</p></div>`;
+    <p class="fine">Stays unlocked on this phone until you lock it.</p></div>`;
 }
 function bindLock() {
   const retry = $("#retry"); if (retry) { retry.onclick = () => { retry.disabled = true; retry.textContent = "Trying"; load(); }; return; }
@@ -499,19 +515,33 @@ function bindLock() {
   setTimeout(() => { const c = $("#code"); if (c) c.focus(); }, 250);
 }
 
+/* ---------- tab indicator: one hairline that slides to the active tab ---------- */
+function placeInd(animate) {
+  const nav = $(".tabs"); if (!nav) return;
+  let ind = nav.querySelector(".ind");
+  if (!ind) { ind = document.createElement("span"); ind.className = "ind"; ind.setAttribute("aria-hidden", "true"); nav.appendChild(ind); }
+  const a = nav.querySelector('a[aria-current="page"]') || nav.querySelector('a[data-tab="home"]');
+  const x = a.offsetLeft + (a.offsetWidth - 28) / 2;
+  if (!animate) { ind.style.transition = "none"; ind.style.transform = `translateX(${x}px)`; void ind.offsetWidth; ind.style.transition = ""; }
+  else ind.style.transform = `translateX(${x}px)`;
+  ind.style.opacity = 1;
+}
+window.addEventListener("resize", () => placeInd(false));
+
 /* ---------- render + transitions ---------- */
 function render(opts = {}) {
   const view = $("#view");
   const tab = TABS.includes((location.hash || "#home").slice(1)) ? (location.hash || "#home").slice(1) : "home";
   $$(".tabs a").forEach(a => a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.body.classList.toggle("locked", !UNLOCKED);
+  if (UNLOCKED) placeInd(!!opts.dir && moving());
   document.body.classList.toggle("live", !!(UNLOCKED && DATA && DATA.account && DATA.account.mode === "LIVE"));
   const paint = () => {
     killView();
     if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; return; }
     view.innerHTML = ({home, feed, bots, learn}[tab])();
     CUR_TAB = tab;
-    if (tab === "home") { bindChart(); const sw = $("#sw"); if (sw) sw.onclick = flip; if (ENTRANCE) { ENTRANCE = false; homeEntrance(); } }
+    if (tab === "home") { bindChart(); const ctl = $("#ctl"); if (ctl) ctl.onclick = e => { if (!e.target.closest(".term")) flip(); }; if (ENTRANCE) { ENTRANCE = false; homeEntrance(); } }
     if (tab === "feed") bindFeed();
     const st = $("#settings"); if (st) st.onclick = () => settings();
   };
@@ -529,7 +559,7 @@ function render(opts = {}) {
 /* ---------- sheets ---------- */
 function sheet(html) {
   const bg = document.createElement("div"); bg.className = "sheet-bg";
-  bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grab" aria-hidden="true"></div>${html}</div>`;
+  bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-t"><div class="grab" aria-hidden="true"></div>${html}</div>`;
   const panel = bg.querySelector(".sheet");
   const prev = document.activeElement;
   bg.close = () => new Promise(res => {
@@ -549,8 +579,8 @@ function sheet(html) {
 }
 function settings(note) {
   const has = !!localStorage.getItem(TOKEN_KEY);
-  const bg = sheet(`<h2>Settings</h2>
-    ${note ? `<p>${esc(note)}</p>` : ""}
+  const bg = sheet(`<h2 id="sh-t">Settings</h2>
+    ${note ? `<p class="desc">${esc(note)}</p>` : ""}
     <button class="btn danger" id="locknow" type="button">Lock Desk Buddy</button>
     <p class="small muted">Hides the desk on this phone until the passcode is entered again.</p>
     <hr>
@@ -579,8 +609,8 @@ function flip() {
   if (!tok) return settings("Add a switch key below to use the switch.");
   const on = switchOn();
   const bg = sheet(on
-    ? `<h2>Pause new trades?</h2><p>Bots stop opening <b>new</b> trades. Trades already open keep their stop loss and target and close normally. Your PC picks this up within about 15 minutes.</p><button class="btn" id="yes" type="button">Pause new trades</button><button class="btn quiet" id="no" type="button">Cancel</button>`
-    : `<h2>Allow new trades again?</h2><p>Bots can open new trades under all the usual safety rules. This never switches to real money.</p><button class="btn" id="yes" type="button">Allow new trades</button><button class="btn quiet" id="no" type="button">Cancel</button>`);
+    ? `<h2 id="sh-t">Pause new trades?</h2><p class="desc">Bots stop opening <b>new</b> trades. Open trades keep their stop and target and close normally. Takes effect within about 15 minutes.</p><div class="acts"><button class="btn" id="yes" type="button">Pause new trades</button><button class="btn quiet" id="no" type="button">Cancel</button></div>`
+    : `<h2 id="sh-t">Allow new trades?</h2><p class="desc">Bots can open trades again, under the usual safety rules. This never switches to real money.</p><div class="acts"><button class="btn" id="yes" type="button">Allow new trades</button><button class="btn quiet" id="no" type="button">Cancel</button></div>`);
   bg.querySelector("#no").onclick = () => bg.close();
   const yes = bg.querySelector("#yes");
   yes.onclick = async () => {
@@ -589,7 +619,7 @@ function flip() {
     try { await writeSwitch(tok, on ? "off" : "on"); await bg.close(); await loadSwitch(); }
     catch (e) {
       yes.disabled = false; yes.textContent = on ? "Pause new trades" : "Allow new trades";
-      bg.querySelector(".sheet").insertAdjacentHTML("beforeend", `<p class="err" role="alert">${esc(e.message)}</p>`);
+      bg.querySelector(".acts").insertAdjacentHTML("beforeend", `<p class="err" role="alert">${esc(e.message)}</p>`);
     }
   };
 }
@@ -619,6 +649,11 @@ window.addEventListener("hashchange", () => {
 });
 $("#gear").onclick = () => settings();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+if (localStorage.getItem(KEY_STORE)) {
+  BOOTING = true; document.body.classList.remove("locked");
+  $("#view").innerHTML = skeleton(); $("#fresh").textContent = "";
+  placeInd(false);
+}
 load(); setInterval(load, 5 * 60 * 1000);
 setInterval(() => { if (UNLOCKED) setFresh(); }, 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
