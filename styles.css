@@ -424,6 +424,45 @@ a.chip:active{transform:scale(.97)}
 .olog .v small{font-size:.8125rem;color:var(--ink-2)}
 .olog .v small.muted{color:var(--ink-3)}
 
+/* ---------- Insider (public filings: House PTRs, Form 4 buys, 13F highlights). Same rows, hairlines and tokens. ---------- */
+.caveat{margin:0 0 16px;padding:12px 14px;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--hair)}
+.caveat .lbl{display:block;font-size:.75rem;font-weight:650;font-stretch:104%;letter-spacing:.02em;color:var(--warn);margin-bottom:2px}
+.caveat p{margin:0;font-size:.875rem;line-height:1.45;color:var(--ink-2)}
+.jump{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 4px}
+.jump button{display:inline-flex;align-items:center;gap:6px;min-height:var(--tap);padding:0 14px;border:0;border-radius:999px;background:none;
+  box-shadow:inset 0 0 0 1px var(--hair-strong);font-size:.875rem;font-weight:580;color:var(--ink);cursor:pointer;transition:transform .15s ease-out}
+.jump button .num{color:var(--ink-3);font-weight:520}
+.jump button:active{transform:scale(.97)}
+.ins-sec{scroll-margin-top:calc(var(--safe-t) + var(--top-h) + 8px)}
+.ins-sec .sec{margin-bottom:2px}
+.ins-scope{margin:0;font-size:.8125rem;font-weight:560;color:var(--ink-3)}
+.ins-intro{margin:6px 0 0;font-size:.875rem;color:var(--ink-2);max-width:62ch}
+.inslist{border-top:1px solid var(--hair);margin-top:10px}
+.ins{padding:14px 0;border-bottom:1px solid var(--hair)}
+.ins-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.ins h3{margin:0;font-size:1.0625rem;font-weight:620;line-height:1.35;letter-spacing:-.005em}
+.ins-text{margin:6px 0 0;color:var(--ink-2);font-size:.9375rem;max-width:62ch}
+.ins-text b{color:var(--ink);font-weight:600}
+.ins-lag{margin:8px 0 0;font-size:.875rem;color:var(--ink-2);font-feature-settings:"lnum" 1}
+.ins-lag .lbl{font-size:.75rem;font-weight:620;color:var(--ink-3);margin-right:8px}
+.ins-lag .lv{color:var(--ink);font-weight:620}
+.ins-meta{display:flex;align-items:center;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;margin-top:6px;font-size:.8125rem;color:var(--ink-3)}
+.ins-src{display:flex;flex-wrap:wrap;gap:0 14px}
+.ins-src .src{margin:0 0 0 -6px}
+.src-txt{display:inline-flex;align-items:center;min-height:var(--tap);color:var(--ink-3)}
+.ins-meta .chips{margin-left:auto}
+.ins-note{padding:12px 0;border-bottom:1px solid var(--hair);font-size:.875rem;color:var(--ink-2)}
+.ins-note p{display:inline;margin:0 0 0 0}
+.ins-note .unv{margin-right:8px}
+.ins-note .chips{display:flex;justify-content:flex-start;margin-top:4px}
+.ins .unv{flex:none}
+/* seven tabs on a phone: condensed labels (Mona Sans width axis) so each tab keeps a 44px+ target */
+@media (max-width:440px){
+  .tabs{padding-left:4px;padding-right:4px}
+  .tabs a{padding:0 1px}
+  .tabs a span{font-size:.71875rem;font-stretch:86%;letter-spacing:0}
+}
+
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition-duration:0s!important;animation-duration:0s!important}
   .sk{animation:none}

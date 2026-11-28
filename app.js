@@ -1,9 +1,9 @@
-/* Desk Buddy: private, read-only investment research desk (daily leads, news briefing, read-only paper book, deep-dives,
+/* Desk Buddy: private, read-only investment research desk (daily leads, news briefing, insider filings, read-only paper book, deep-dives,
    scorecard vs SPY, watchlist)
    plus the paused forex Lab as an archive. Research notes only: no buy buttons, no broker links, no order code. */
 const KEY_STORE = "deskbuddy_key";            // raw AES key, local to this device
 const KDF_STORE = "deskbuddy_kdf";
-const TABS = ["today", "news", "portfolio", "deepdives", "scorecard", "watchlist"];
+const TABS = ["today", "news", "insider", "portfolio", "deepdives", "scorecard", "watchlist"];
 const OLD_ROUTES = {home: "today", feed: "today", bots: "today", learn: "today"};
 let DATA = null, ENVELOPE = null, UNLOCKED = false, OFFLINE = false, WL_FILTER = "all";
 let ENTRANCE = true;                          // one entrance per launch / unlock
@@ -304,11 +304,13 @@ function today() {
     }).join("");
   }
   const sub = `${esc(fullDate)}. Leads tell us where to look, never what to own.`;
+  const insD = (INSIDER().days || [])[0], insN = insD ? insD.n_items : 0;
   const dd = (I.deepdives || [])[0], sc = I.scorecard || [], ahead = sc.filter(r => r.excess != null && r.excess > 0).length;
   return `<h1 class="page-title ent">Today</h1><p class="page-sub ent">${sub}</p>${body}
     <h2 class="sec ent">On the desk</h2>
     <ul class="ledger links ent">
       <li><a href="${dd ? "#dd/" + encodeURIComponent(dd.id) : "#deepdives"}"><span class="k">Latest note</span><span class="v">${dd ? `${esc(dd.ticker)} ${verdictTag(dd.verdict)}` : "None yet"}</span>${CHEV}</a></li>
+      <li><a href="#insider"><span class="k">Insider filings</span><span class="v">${insN ? `<span class="num">${insN}</span> from ${esc(dateShort(insD.date))}` : "None yet"}</span>${CHEV}</a></li>
       <li><a href="#deepdives"><span class="k">Waiting for a note</span><span class="v num">${(I.queue || []).length}</span>${CHEV}</a></li>
       <li><a href="#scorecard"><span class="k">Picks vs SPY</span><span class="v">${sc.length ? `<span class="num">${ahead} of ${sc.length}</span> ahead` : "None yet"}</span>${CHEV}</a></li>
     </ul>${notAdvice}`;
@@ -481,6 +483,7 @@ function tickerChip(t) {
 }
 const NEWS = () => (DATA && DATA.news) || {days: []};
 const PAPER = () => (DATA && DATA.paper) || {positions: [], equity: [], orders: []};
+const INSIDER = () => (DATA && DATA.insider) || {days: []};
 
 /* ---------- News: daily briefing, newest day and newest section first ---------- */
 const BLOCKED_HOSTS = /(?:^|\.)(?:alpaca\.markets|robinhood\.com|interactivebrokers\.com|ibkr\.com|schwab\.com|fidelity\.com|etrade\.com|webull\.com|tradestation\.com|forex\.com)$/i;
@@ -504,6 +507,52 @@ function news() {
   if (!days.length) return `${head}<div class="empty ent"><b>No briefing yet.</b>The first one lands on a weekday morning.</div>${notAdvice}`;
   return head + days.map(d => `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${d.n_items} item${d.n_items === 1 ? "" : "s"}</span></h2>
     ${d.sections.map(s => `${s.label ? `<p class="news-time ent">${esc(plain(s.label))}</p>` : ""}<div class="newslist">${s.items.map(newsItem).join("")}</div>`).join("")}`).join("") + notAdvice;
+}
+
+/* ---------- Insider: public filings (House PTRs, Form 4 open-market buys, 13F highlights). Leads, not signals. ---------- */
+const INS_SHORT = {congress: "Congress", form4: "Form 4", "13f": "13F"};
+function insLinks(links) {
+  return (links || []).map(l => {
+    const u = safeUrl(l.url);
+    return u ? `<a class="src" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(plain(l.label))}${OUT_ICO}<span class="sr"> (opens in a new tab)</span></a>`
+      : `<span class="src-txt">${esc(plain(l.label))}</span>`;
+  }).join("");
+}
+function insItem(it) {
+  const tk = it.tickers || [], links = insLinks(it.links);
+  const note = it.lag_note ? plain(it.lag_note).replace(/^\((.*)\)$/, "$1") : it.lag_inherited ? "for this quarter's filings" : "";
+  const lag = it.lag ? `<p class="ins-lag"><span class="lbl">Filing lag</span><span class="lv">${esc(plain(it.lag))}</span>${note ? ` <span class="ln">${esc(note)}</span>` : ""}</p>` : "";
+  return `<article class="ins ent">
+    <div class="ins-top">${it.who ? `<h3>${esc(plain(it.who))}</h3>` : "<span></span>"}${it.unverified ? `<span class="unv">Unverified</span>` : ""}</div>
+    ${it.text ? `<p class="ins-text">${md(it.text)}</p>` : ""}${lag}
+    <div class="ins-meta"><span class="ins-src">${links || `<span class="src-txt">No source link</span>`}</span>${tk.length ? `<span class="chips">${tk.map(tickerChip).join("")}</span>` : ""}</div>
+  </article>`;
+}
+function insNote(n) {
+  const tk = n.tickers || [];
+  return `<div class="ins-note ent">${n.unverified ? `<span class="unv">Unverified</span>` : ""}<p>${md(n.text)}</p>${tk.length ? `<span class="chips">${tk.map(tickerChip).join("")}</span>` : ""}</div>`;
+}
+function insider() {
+  const days = INSIDER().days || [], d0 = days[0];
+  const head = `<h1 class="page-title ent">Insider</h1><p class="page-sub ent">${d0 && d0.intro ? md(d0.intro) : "Public filings from members of Congress, company insiders and large funds. Leads, not signals."}</p>`;
+  if (!days.length) return `${head}<div class="empty ent"><b>No insider briefing yet.</b>House trade reports, Form 4 open-market buys and 13F highlights land here when a dated note is written.</div>${notAdvice}`;
+  const cav = c => `<aside class="caveat ent" aria-label="Caveats"><span class="lbl">Caveats</span><p>${md(c)}</p></aside>`;
+  const jump = d0.sections.length > 1 ? `<div class="jump ent" role="group" aria-label="Jump to a section">${d0.sections.map((s, i) =>
+    `<button type="button" data-jump="ins-0-${i}">${esc(INS_SHORT[s.key] || plain(s.label))}<span class="num">${s.items.length}</span></button>`).join("")}</div>` : "";
+  return head + (d0.caveats ? cav(d0.caveats) : "") + jump + days.map((d, di) => `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${d.n_items} filing${d.n_items === 1 ? "" : "s"}</span></h2>
+    ${di > 0 && d.caveats && d.caveats !== d0.caveats ? cav(d.caveats) : ""}
+    ${d.sections.map((s, i) => `<section class="ins-sec" id="ins-${di}-${i}" aria-labelledby="ins-h-${di}-${i}">
+      <h2 class="sec ent" id="ins-h-${di}-${i}">${esc(plain(s.label))}</h2>
+      ${s.scope ? `<p class="ins-scope ent">${esc(plain(s.scope))}</p>` : ""}
+      ${s.intro ? `<p class="ins-intro ent">${md(s.intro)}</p>` : ""}
+      <div class="inslist">${s.items.map(insItem).join("")}${(s.notes || []).map(insNote).join("")}</div>
+    </section>`).join("")}`).join("") + notAdvice;
+}
+function bindInsider() {
+  $$("[data-jump]").forEach(b => b.onclick = () => {
+    const el = document.getElementById(b.dataset.jump); if (!el) return;
+    el.scrollIntoView({behavior: moving() ? "smooth" : "auto", block: "start"});
+  });
 }
 
 /* ---------- Portfolio: read-only paper book (equity vs SPY, positions, order log) ---------- */
@@ -781,11 +830,12 @@ function render(opts = {}) {
   const paint = () => {
     killView();
     if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; return; }
-    view.innerHTML = rt.tab === "dd" ? reader(rt.id) : ({today, news, portfolio, deepdives, scorecard, watchlist, lab}[rt.tab])();
+    view.innerHTML = rt.tab === "dd" ? reader(rt.id) : ({today, news, insider, portfolio, deepdives, scorecard, watchlist, lab}[rt.tab])();
     CUR_TAB = rt.tab;
     if (rt.tab === "scorecard") bindScore();
     if (rt.tab === "portfolio") bindPort();
     if (rt.tab === "watchlist") bindWatch();
+    if (rt.tab === "insider") bindInsider();
     if (rt.tab === "lab") bindLab();
     $$("tr.go").forEach(tr => tr.onclick = e => { if (!e.target.closest("a")) location.hash = "#dd/" + encodeURIComponent(tr.dataset.dd); });
     if (ENTRANCE && rt.tab !== "lab") { ENTRANCE = false; entrance(); }
