@@ -243,6 +243,7 @@ function chartWidth() {
 /* ---------- invest helpers ---------- */
 const INV = () => (DATA && DATA.invest) || {leads: [], deepdives: [], scorecard: [], queue: [], watchlist: {groups: []}};
 const BACK_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>';
+const DOC_ICO = '<svg class="doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5ZM14 3.5V8h4M9 12.5h6M9 16h4"/></svg>';
 const OUT_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4"/></svg>';
 function pct(v) {
   if (v == null || isNaN(v)) return "—";
@@ -280,13 +281,14 @@ function leadItem(it, id) {
   const meta = [it.source ? esc(plain(it.source)) : "", it.post_date ? "posted " + esc(dateShort(it.post_date)) : "",
     it.lag !== null && it.lag !== undefined && it.lag !== "" ? (String(it.lag) === "0" ? "same day" : esc(it.lag) + (/^\d+$/.test(String(it.lag)) ? (it.lag === "1" ? " day late" : " days late") : "")) : ""].filter(Boolean);
   const disp = it.disp_key ? DISP[it.disp_key] || plain(it.disposition) : (it.disposition ? plain(it.disposition) : "");
-  return `<article class="lead ent"${id ? ` id="${esc(id)}"` : ""}>
+  const m = url ? mediaOf(it.url, url) : {}, mono = monoOf(it.source || hostOf(url), url);
+  return `<article class="lead ent${url ? " card" : ""}"${id ? ` id="${esc(id)}"` : ""}>
     <div class="lead-top"><span class="tk">${esc(plain(it.topic))}</span>${disp ? `<span class="disp d-${esc(it.disp_key || "other")}">${esc(disp)}</span>` : ""}</div>
-    ${it.what ? `<p class="lead-what">${md(it.what)}</p>` : ""}
-    ${it.why ? `<p class="lead-why">${md(it.why)}</p>` : ""}
+    <div class="nc-row"><div class="nc-body">${it.what ? `<p class="lead-what">${md(it.what)}</p>` : ""}
+    ${it.why ? `<p class="lead-why">${md(it.why)}</p>` : ""}</div>${url && httpsOnly(m.img) ? thumbHTML(m, mono, "t-sq") : ""}</div>
     ${it.verify ? `<p class="lead-check"><span>Check</span>${md(it.verify)}</p>` : ""}
     ${(it.notes || []).map(n => `<p class="lead-note">${md(n)}</p>`).join("")}
-    <div class="lead-meta"><span>${meta.join(" · ")}</span>${url ? `<a class="src" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open post${OUT_ICO}</a>` : ""}</div>
+    <div class="lead-meta"><span>${meta.join(" · ")}</span>${url ? `<a class="src pill stretch" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${httpsOnly(m.img) ? "" : favTile(m.fav, mono, "t-xs")}Open post${OUT_ICO}<span class="sr"> (opens in a new tab)</span></a>` : ""}</div>
   </article>`;
 }
 /* ---------- Today: research ranking (invest/signals.csv). A research ranking, not trade signals. ---------- */
@@ -382,6 +384,7 @@ function reader(id) {
   const back = "";                     // back control lives in the pinned top bar (#topback)
   if (!d) return `${back}<div class="empty"><b>This note isn't here.</b>It may have been renamed. Pick it from the list.</div>`;
   const vd = d.verdict ? VERDICT[d.verdict] : null;
+  const srcs = (d.sources || []).map(x => ({...x, u: safeUrl(x.url) || newsUrl(x.url)})).filter(x => x.u);
   const block = b => b.k === "li" ? `<li>${md(b.t)}</li>` : b.k === "h" ? `<h4>${md(b.t)}</h4>` : b.k === "more" ? `<p class="trim">${esc(b.t)}</p>` : `<p>${md(b.t)}</p>`;
   const secHTML = s => {
     let out = "", inList = false;
@@ -403,6 +406,7 @@ function reader(id) {
       <section class="case"><h2>Bear case</h2><p>${d.bear ? md(d.bear) : "Not written yet."}</p></section>
     </div>
     ${d.sections.filter(s => s.blocks.length).map(s => `<section class="nsec"><h3><span class="num">${s.n != null ? s.n : ""}</span>${esc(plain(s.title))}</h3>${secHTML(s)}</section>`).join("")}
+    ${srcs.length ? `<section class="nsrc" aria-labelledby="nsrc-h"><h2 class="sec" id="nsrc-h">Sources</h2><ul class="srclist">${srcs.map(x => srcCard(x.u, x.url, x.label)).join("")}</ul></section>` : ""}
   </article>${notAdvice}`;
 }
 
@@ -536,14 +540,45 @@ function newsUrl(u) {
   try { const x = new URL(u); return (x.protocol === "https:" || x.protocol === "http:") && !BLOCKED_HOSTS.test(x.hostname) ? x.href : null; } catch (e) { return null; }
 }
 const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } };
-function newsItem(it) {
-  const url = newsUrl(it.url), src = it.source ? plain(it.source) : url ? hostOf(url) : "";
-  const head = url ? `<a class="nh" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(plain(it.headline))}<span class="sr"> (opens in a new tab)</span></a>`
+
+/* ---------- link previews: preview URLs live only in the decrypted payload (DATA.media); images load lazily from the
+   source with no referrer. A failed image falls back to the source favicon, then to a monogram tile. ---------- */
+const httpsOnly = u => typeof u === "string" && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : "";
+const MEDIA = u => (DATA && DATA.media && u && (DATA.media[u] || null)) || null;
+const mediaOf = (raw, url) => MEDIA(raw) || MEDIA(url) || {};
+const monoOf = (name, url) => (String(name || hostOf(url) || "?").replace(/^(the|u\.s\.)\s+/i, "").match(/[A-Za-z0-9]/) || ["?"])[0].toUpperCase();
+const PLAY = '<span class="play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 7.2v9.6a.6.6 0 0 0 .9.5l7.6-4.8a.6.6 0 0 0 0-1L9.9 6.7a.6.6 0 0 0-.9.5Z" fill="currentColor"/></svg></span>';
+function favTile(fav, mono, cls) {
+  fav = httpsOnly(fav);
+  return `<span class="thumb fav ${cls || ""}${fav ? "" : " mono"}" aria-hidden="true"><b>${esc(mono)}</b>${fav ? `<img src="${esc(fav)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ""}</span>`;
+}
+function thumbHTML(m, mono, cls) {
+  const img = httpsOnly(m.img), fav = httpsOnly(m.fav);
+  if (!img) return favTile(fav, mono, cls);
+  return `<span class="thumb ${cls || ""}${m.kind === "video" ? " vid" : ""}" aria-hidden="true"><img src="${esc(img)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fav="${esc(fav)}" data-mono="${esc(mono)}" data-cls="${esc(cls || "")}">${m.kind === "video" ? PLAY : ""}</span>`;
+}
+function thumbFail(img) {
+  const box = img.closest(".thumb"); if (!box) return;
+  if (box.classList.contains("fav")) { img.remove(); box.classList.add("mono"); return; }
+  const vid = box.classList.contains("vid");
+  box.outerHTML = favTile(img.dataset.fav, img.dataset.mono || "?", (img.dataset.cls || "") + (vid ? " vid-fb" : ""));
+}
+document.addEventListener("error", e => { if (e.target instanceof HTMLImageElement && e.target.closest(".thumb")) thumbFail(e.target); }, true);
+document.addEventListener("load", e => {                      // tracking pixels and 1px placeholders count as missing
+  const t = e.target;
+  if (t instanceof HTMLImageElement && t.closest(".thumb") && t.naturalWidth && t.naturalWidth < (t.closest(".fav") ? 8 : 48)) thumbFail(t);
+}, true);
+function newsItem(it, label) {
+  const url = newsUrl(it.url), m = url ? mediaOf(it.url, url) : {}, src = it.source ? plain(it.source) : m.site || (url ? hostOf(url) : "");
+  const vid = m.kind === "video" && httpsOnly(m.img), mono = monoOf(src, url);
+  const head = url ? `<a class="nh stretch" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(plain(it.headline))}<span class="sr"> (opens in a new tab${vid ? ", video" : ""})</span></a>`
     : `<span class="nh">${esc(plain(it.headline))}</span>`;
-  return `<article class="news ent"><h3>${head}</h3>
+  const meta = [src ? `<span class="news-src">${esc(src)}</span>` : "", label ? `<span>${esc(plain(label))}</span>` : ""].filter(Boolean).join('<span aria-hidden="true"> · </span>');
+  return `<article class="news ent${url ? " card" : ""}${vid ? " video" : ""}">
+    ${vid ? thumbHTML(m, mono, "t-wide") : ""}
+    <div class="nc-row"><div class="nc-body"><h3>${head}</h3>${meta ? `<p class="nc-meta">${meta}</p>` : ""}</div>${url && !vid ? thumbHTML(m, mono, "t-sq") : ""}</div>
     ${it.why ? `<p class="news-why">${md(it.why)}</p>` : ""}
-    ${src || (it.tickers || []).length ? `<div class="news-meta">${src ? `<span class="news-src">${esc(src)}</span>` : "<span></span>"}
-      ${(it.tickers || []).length ? `<span class="chips">${it.tickers.map(tickerChip).join("")}</span>` : ""}</div>` : ""}
+    ${(it.tickers || []).length ? `<div class="news-meta"><span class="chips">${it.tickers.map(tickerChip).join("")}</span></div>` : ""}
   </article>`;
 }
 function news() {
@@ -551,7 +586,14 @@ function news() {
   const head = `<h1 class="page-title ent">News</h1><p class="page-sub ent">Financial, political and world news, briefed weekdays around 7 AM and noon Pacific.</p>`;
   if (!days.length) return `${head}<div class="empty ent"><b>No briefing yet.</b>The first one lands on a weekday morning.</div>${notAdvice}`;
   return head + days.map(d => `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${d.n_items} item${d.n_items === 1 ? "" : "s"}</span></h2>
-    ${d.sections.map(s => `${s.label ? `<p class="news-time ent">${esc(plain(s.label))}</p>` : ""}<div class="newslist">${s.items.map(newsItem).join("")}</div>`).join("")}`).join("") + notAdvice;
+    ${d.sections.map(s => `${s.label ? `<p class="news-time ent">${esc(plain(s.label))}</p>` : ""}<div class="newslist">${s.items.map(it => newsItem(it, s.label)).join("")}</div>`).join("")}`).join("") + notAdvice;
+}
+/* a tappable source row (deep-dive sources): thumbnail or favicon, title, host, opens in a new tab */
+function srcCard(u, raw, label) {
+  const m = mediaOf(raw, u), host = hostOf(u), vid = m.kind === "video" && httpsOnly(m.img);
+  const title = plain(label || m.title || "") || (/\.pdf($|\?)/i.test(u) ? "PDF document" : host);
+  return `<li><a class="srow${vid ? " video" : ""}" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${thumbHTML(m, monoOf(m.site || host, u), vid ? "t-vid" : "t-sm")}
+    <span class="sr-main"><span class="sr-t">${esc(title)}</span><span class="sr-h">${esc(m.site && m.site !== title ? m.site : host)}${vid ? " · Video" : ""}</span></span>${OUT_ICO}<span class="sr"> (opens in a new tab)</span></a></li>`;
 }
 
 /* ---------- Insider: public filings (House PTRs, Form 4 open-market buys, 13F highlights). Leads, not signals. ---------- */
@@ -559,7 +601,7 @@ const INS_SHORT = {congress: "Congress", form4: "Form 4", "13f": "13F"};
 function insLinks(links) {
   return (links || []).map(l => {
     const u = safeUrl(l.url);
-    return u ? `<a class="src" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(plain(l.label))}${OUT_ICO}<span class="sr"> (opens in a new tab)</span></a>`
+    return u ? `<a class="src pill" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${DOC_ICO}${esc(plain(l.label))}${OUT_ICO}<span class="sr"> (opens in a new tab)</span></a>`
       : `<span class="src-txt">${esc(plain(l.label))}</span>`;
   }).join("");
 }
@@ -845,20 +887,6 @@ function bindLock() {
   setTimeout(() => { const c = $("#code"); if (c) c.focus(); }, 250);
 }
 
-/* ---------- tab indicator: one hairline that slides to the active tab ---------- */
-function placeInd(animate) {
-  const nav = $(".tabs"); if (!nav) return;
-  let ind = nav.querySelector(".ind");
-  if (!ind) { ind = document.createElement("span"); ind.className = "ind"; ind.setAttribute("aria-hidden", "true"); nav.appendChild(ind); }
-  const a = nav.querySelector('a[aria-current="page"]');
-  if (!a) { ind.style.opacity = 0; return; }
-  const x = a.offsetLeft + (a.offsetWidth - 28) / 2;
-  if (!animate) { ind.style.transition = "none"; ind.style.transform = `translateX(${x}px)`; void ind.offsetWidth; ind.style.transition = ""; }
-  else ind.style.transform = `translateX(${x}px)`;
-  ind.style.opacity = 1;
-}
-window.addEventListener("resize", () => placeInd(false));
-
 /* ---------- routing, render + transitions ---------- */
 function route(h) {
   let r = decodeURIComponent((h || location.hash || "#today").slice(1));
@@ -895,9 +923,9 @@ function goBack(e) {
 function render(opts = {}) {
   const view = $("#view"), rt = route();
   setBack(rt);
-  $$(".tabs a").forEach(a => a.dataset.tab === rt.nav ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.body.classList.toggle("locked", !UNLOCKED);
-  if (UNLOCKED) placeInd(!!opts.dir && moving());
+  setTitle(rt);
+  if (!UNLOCKED && MENU_OPEN) closeMenu({instant: true, focus: false});
   const paint = () => {
     killView();
     if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; return; }
@@ -924,9 +952,232 @@ function render(opts = {}) {
   }});
 }
 
+/* ---------- top bar title: the open screen's name (the wordmark only while locked) ---------- */
+function titleFor(rt) {
+  if (!UNLOCKED) return "Desk Buddy";
+  if (rt.tab === "dd") { const d = (INV().deepdives || []).find(x => x.id === rt.id); return d ? d.ticker : "Deep-dive"; }
+  return rt.tab === "lab" ? "Lab" : TAB_LABEL[rt.tab] || "Desk Buddy";
+}
+function setTitle(rt) {
+  const el = $("#toptitle"), t = titleFor(rt);
+  if (!el || el.textContent === t) return;
+  el.textContent = t;
+  if (moving()) { G.killTweensOf(el); G.fromTo(el, {autoAlpha: 0, x: -4}, {autoAlpha: 1, x: 0, duration: .26, ease: "power2.out", clearProps: "transform,opacity,visibility"}); }
+}
+
+/* ---------- section menu: a left drawer with a live preview per screen ----------
+   Spring open (transform/opacity only), modest row stagger, blurred backdrop. Closes on outside tap, Escape, the close
+   button, a left swipe, or any navigation. Rows are a keyboard list (arrows, Home/End, Enter); focus is trapped while open
+   and returns to the menu button. Reduced motion: instant open and close, no stagger, no spring. */
+const NAV_ICO = {
+  today: '<path d="M5 6.5h14M5 12h14M5 17.5h9"/>',
+  news: '<path d="M5 5.5h11v12.5a1.5 1.5 0 0 0 1.5 1.5H6.5A1.5 1.5 0 0 1 5 18V5.5ZM16 9h3v9a1.5 1.5 0 0 1-3 0M8 9h5M8 12.5h5M8 16h3"/>',
+  insider: '<path d="M4 9.5 12 5l8 4.5M6 10.5v6.5M10 10.5v6.5M14 10.5v6.5M18 10.5v6.5M4 19.5h16"/>',
+  portfolio: '<path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5H12V3.5ZM15 3.9A8.5 8.5 0 0 1 20.1 9H15V3.9Z"/>',
+  deepdives: '<path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5ZM14 3.5V8h4M9 12.5h6M9 16h4"/>',
+  scorecard: '<path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/>',
+  watchlist: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M15.5 6.2a3 3 0 0 1 0 5.6M17.5 14.2A5 5 0 0 1 20.5 19"/>',
+  lab: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/>',
+  settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/>',
+};
+const navIco = k => `<span class="nm-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICO[k]}</svg></span>`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+function preview(k) {                                          // {meta, line, thumb}; calm copy when empty
+  const I = INV();
+  if (k === "today") {
+    const d = (I.leads || [])[0], it = d && d.items[0], top = (SIGNALS().rows || [])[0];
+    if (!d) return {line: top ? `Top of the ranking: ${top.ticker}` : "No leads yet.", meta: ""};
+    return {meta: `${plural(d.n_items || d.items.length, "lead")} · ${dayLabel(d.date)}`,
+      line: it ? `${plain(it.topic)}${it.what ? ": " + plain(it.what) : ""}` : "Nothing worth noting."};
+  }
+  if (k === "news") {
+    const d = (NEWS().days || [])[0];
+    if (!d) return {line: "No briefing yet.", meta: ""};
+    const items = d.sections.flatMap(s => s.items), first = items[0];
+    const withImg = items.find(it => { const u = newsUrl(it.url); return u && httpsOnly(mediaOf(it.url, u).img); });
+    const m = withImg ? mediaOf(withImg.url, newsUrl(withImg.url)) : null;
+    return {meta: `${plural(d.n_items, "item")} · ${dayLabel(d.date)}`, line: first ? plain(first.headline) : "",
+      thumb: m ? thumbHTML(m, monoOf(withImg.source, withImg.url), "t-nm") : ""};
+  }
+  if (k === "insider") {
+    const d = (INSIDER().days || [])[0];
+    if (!d) return {line: "No insider briefing yet.", meta: ""};
+    const it = d.sections.flatMap(s => s.items)[0];
+    return {meta: `${plural(d.n_items, "filing")} · ${dayLabel(d.date)}`,
+      line: it ? [plain(it.who || ""), (it.tickers || []).slice(0, 3).join(", ")].filter(Boolean).join(" · ") : "Notes only."};
+  }
+  if (k === "portfolio") {
+    const P = PAPER(), pos = P.positions || [], pts = eqSeries(), last = pts && pts[pts.length - 1];
+    if (!pos.length && !pts) return {line: "No paper positions yet.", meta: "Paper"};
+    return {meta: `${plural(pos.length, "position")} · Paper`,
+      line: last ? `Book ${pct(last.b)}${last.s != null ? `, SPY ${pct(last.s)}` : ""} since ${dateShort(pts[0].d)}` : pos.slice(0, 4).map(p => p.ticker).join(", ")};
+  }
+  if (k === "deepdives") {
+    const l = I.deepdives || [], d = l[0], q = (I.queue || []).length;
+    if (!d) return {line: "No notes yet.", meta: q ? `${q} waiting` : ""};
+    return {meta: plural(l.length, "note"), line: `${d.ticker}${d.company ? " · " + plain(d.company) : ""}${d.verdict ? " · " + VERDICT[d.verdict][0] : ""}`};
+  }
+  if (k === "scorecard") {
+    const sc = I.scorecard || [], ex = sc.filter(r => r.excess != null);
+    if (!sc.length) return {line: "No picks scored yet.", meta: ""};
+    return {meta: plural(sc.length, "pick"), line: ex.length ? `${ex.filter(r => r.excess > 0).length} of ${ex.length} ahead of SPY` : "Waiting for the first prices"};
+  }
+  if (k === "watchlist") {
+    const W = I.watchlist || {};
+    return W.n_accounts ? {meta: plural(W.n_accounts, "account"), line: `${W.n_core || 0} read every weekday morning`} : {line: "No sources listed.", meta: ""};
+  }
+  if (k === "lab") {
+    const L = DATA && DATA.lab, r = L && (L.runs || [])[0];
+    return L ? {meta: L.n_trials ? `${fmtN(L.n_trials)} tried` : "", line: r ? `${runName(r.id)} · ${RUN_STATE[r.status] || r.status}` : "Paused forex lab, read-only."} : {line: "Paused forex lab, read-only.", meta: ""};
+  }
+  return {line: "Lock this device", meta: ""};
+}
+const NAV_MAIN = ["today", "news", "insider", "portfolio", "deepdives", "scorecard", "watchlist"];
+function navRow(k, cur) {
+  const p = preview(k), name = k === "lab" ? "Lab" : k === "settings" ? "Settings" : TAB_LABEL[k];
+  const inner = `${navIco(k)}<span class="nm-txt"><span class="nm-top"><span class="nm-name">${esc(name)}</span>${p.meta ? `<span class="nm-meta">${esc(p.meta)}</span>` : ""}</span>
+    <span class="nm-prev">${esc(p.line)}</span></span>${p.thumb || ""}`;
+  return k === "settings" ? `<button class="nm-row" type="button" data-k="settings">${inner}</button>`
+    : `<a class="nm-row" href="#${k}" data-k="${k}"${k === cur ? ' aria-current="page"' : ""}>${inner}</a>`;
+}
+let MENU_OPEN = false;
+const menuEl = () => $("#navmenu"), menuRows = () => $$("#nm-list .nm-row");
+function renderMenu() {
+  const rt = route(), cur = rt.tab === "dd" ? "deepdives" : rt.tab;
+  $("#nm-list").innerHTML = `<div class="nm-inner">${NAV_MAIN.map(k => navRow(k, cur)).join("")}
+    <div class="nm-div" role="separator"></div>${navRow("lab", cur)}${navRow("settings", cur)}</div>`;
+  $("#nm-fresh").textContent = DATA ? (OFFLINE ? "Offline, updated " : "Updated ") + ago(DATA.generated_utc) : "";
+}
+function maskList() {
+  const l = $("#nm-list"); if (!l) return;
+  l.classList.toggle("fade-t", l.scrollTop > 2);
+  l.classList.toggle("fade-b", l.scrollTop + l.clientHeight < l.scrollHeight - 2);
+}
+function openMenu() {
+  if (!UNLOCKED || MENU_OPEN) return;
+  MENU_OPEN = true;
+  renderMenu();
+  const root = menuEl(), bg = root.querySelector(".nm-bg"), panel = root.querySelector(".nm-panel");
+  root.hidden = false;
+  document.documentElement.classList.add("menu-open");
+  setInert(true);
+  $("#menubtn").setAttribute("aria-expanded", "true");
+  maskList();
+  G && G.killTweensOf([bg, panel, ...menuRows()]);
+  if (moving()) {
+    // opacity (not autoAlpha) so rows stay focusable from the first frame
+    G.fromTo(bg, {opacity: 0}, {opacity: 1, duration: .24, ease: "power1.out"});
+    G.fromTo(panel, {opacity: 0, x: -18, scale: .97, transformOrigin: "0% 0%"},
+      {opacity: 1, x: 0, scale: 1, duration: .5, ease: "back.out(1.1)", clearProps: "scale"});
+    G.fromTo(menuRows(), {opacity: 0, x: -8}, {opacity: 1, x: 0, duration: .3, stagger: .022, delay: .05, ease: "power2.out", clearProps: "transform,opacity"});
+  } else if (G) G.set([bg, panel], {opacity: 1, x: 0, scale: 1});
+  const cur = $("#nm-list [aria-current]") || menuRows()[0];
+  setTimeout(() => cur && cur.focus({preventScroll: false}), moving() ? 30 : 0);
+}
+function closeMenu(o = {}) {
+  if (!MENU_OPEN) return Promise.resolve();
+  MENU_OPEN = false;
+  const root = menuEl(), bg = root.querySelector(".nm-bg"), panel = root.querySelector(".nm-panel");
+  $("#menubtn").setAttribute("aria-expanded", "false");
+  setInert(false);
+  document.documentElement.classList.remove("menu-open");
+  return new Promise(res => {
+    const done = () => {
+      root.hidden = true;
+      if (G) G.set([panel, bg, $("#nm-list .nm-inner")].filter(Boolean), {clearProps: "all"});
+      if (o.focus !== false) { const b = !$("#topback").hidden ? $("#topback") : $("#menubtn"); b.focus({preventScroll: true}); }
+      res();
+    };
+    if (G) G.killTweensOf([bg, panel]);
+    if (o.instant || !moving()) return done();
+    const v = o.velocity || 0;                                   // px/ms from a swipe: keep the flick's speed
+    const dur = v < -0.3 ? Math.max(.12, Math.min(.26, (panel.offsetWidth * .6) / (-v * 1000))) : .2;
+    G.to(panel, {opacity: 0, x: v < -0.3 ? -panel.offsetWidth * .6 : -18, scale: v < -0.3 ? 1 : .97, duration: dur, ease: v < -0.3 ? "power1.out" : "power2.in"});
+    G.to(bg, {opacity: 0, duration: dur + .04, ease: "power1.in", onComplete: done});
+  });
+}
+// iOS-style rubber band: resistance grows the further you pull, never past `lim`
+const rubber = (d, lim) => Math.sign(d) * (1 - 1 / (Math.abs(d) * .55 / lim + 1)) * lim;
+(function bindMenu() {
+  const root = menuEl(), panel = root.querySelector(".nm-panel"), list = $("#nm-list");
+  root.addEventListener("click", e => {
+    if (e.target.closest("[data-close]")) { e.preventDefault(); closeMenu(); return; }
+    const row = e.target.closest(".nm-row"); if (!row) return;
+    if (panel._dragged) { e.preventDefault(); return; }
+    if (row.dataset.k === "settings") { e.preventDefault(); closeMenu({focus: true}).then(() => settings()); return; }
+    if (row.getAttribute("href") === curHash()) { e.preventDefault(); closeMenu(); }
+    // other rows: the hash change closes the menu
+  });
+  root.addEventListener("keydown", e => {
+    if (!MENU_OPEN) return;
+    const rows = menuRows(), i = rows.indexOf(document.activeElement);
+    if (e.key === "Escape") { e.preventDefault(); closeMenu(); return; }
+    const go = n => { e.preventDefault(); rows[(n + rows.length) % rows.length].focus(); };
+    if (e.key === "ArrowDown") return go(i < 0 ? 0 : i + 1);
+    if (e.key === "ArrowUp") return go(i < 0 ? rows.length - 1 : i - 1);
+    if (e.key === "Home") return go(0);
+    if (e.key === "End") return go(rows.length - 1);
+    if (e.key === "Tab") {                                      // keep focus inside the drawer
+      const f = focusables(panel), first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  });
+  list.addEventListener("scroll", maskList, {passive: true});
+  window.addEventListener("resize", () => { if (MENU_OPEN) maskList(); });
+  // touch: swipe left closes (the drawer follows the finger, a right pull meets resistance);
+  // vertical pulls past either end of the list stretch with resistance and spring back
+  let t0 = null;
+  panel.addEventListener("touchstart", e => {
+    if (e.touches.length !== 1) { t0 = null; return; }
+    const p = e.touches[0];
+    t0 = {x: p.clientX, y: p.clientY, axis: null, hist: [[p.clientX, performance.now()]], top: list.scrollTop <= 0,
+      bottom: list.scrollTop + list.clientHeight >= list.scrollHeight - 1, inList: list.contains(e.target), dy: 0};
+    panel._dragged = false;
+  }, {passive: true});
+  panel.addEventListener("touchmove", e => {
+    if (!t0 || !MENU_OPEN) return;
+    const p = e.touches[0], dx = p.clientX - t0.x, dy = p.clientY - t0.y;
+    if (!t0.axis && Math.hypot(dx, dy) > 8) t0.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+    if (t0.axis === "x") {
+      e.preventDefault(); panel._dragged = true;
+      t0.hist.push([p.clientX, performance.now()]); if (t0.hist.length > 5) t0.hist.shift();
+      const x = dx < 0 ? dx : rubber(dx, 24);
+      if (G) G.set(panel, {x}); else panel.style.transform = `translateX(${x}px)`;
+    } else if (t0.axis === "y" && t0.inList && ((dy > 0 && t0.top) || (dy < 0 && t0.bottom))) {
+      e.preventDefault(); t0.dy = dy;
+      const inner = list.querySelector(".nm-inner"); if (inner && G) G.set(inner, {y: rubber(dy, 90)});
+    }
+  }, {passive: false});
+  panel.addEventListener("touchend", () => {
+    if (!t0) return;
+    const t = t0; t0 = null;
+    if (t.axis === "x") {
+      const h = t.hist, a = h[0], b = h[h.length - 1], v = (b[0] - a[0]) / Math.max(1, b[1] - a[1]);
+      const x = G ? +G.getProperty(panel, "x") : 0;
+      if (x < -70 || v < -0.45) closeMenu({velocity: Math.min(v, -0.31)});
+      else if (G && moving()) G.to(panel, {x: 0, duration: .45, ease: "power3.out"}); else if (G) G.set(panel, {x: 0}); else panel.style.transform = "";
+      setTimeout(() => { panel._dragged = false; }, 60);
+    } else if (t.axis === "y" && t.dy) {
+      const inner = list.querySelector(".nm-inner");
+      if (inner && G) moving() ? G.to(inner, {y: 0, duration: .5, ease: "power3.out"}) : G.set(inner, {y: 0});
+    }
+  });
+  // desktop wheel past the ends: the same resistance, then spring back
+  let wy = 0, wt = null;
+  list.addEventListener("wheel", e => {
+    const inner = list.querySelector(".nm-inner"); if (!inner || !G || !moving()) return;
+    const atTop = list.scrollTop <= 0 && e.deltaY < 0, atBot = list.scrollTop + list.clientHeight >= list.scrollHeight - 1 && e.deltaY > 0;
+    if (!atTop && !atBot) return;
+    wy = Math.max(-160, Math.min(160, wy - e.deltaY * .5));
+    G.set(inner, {y: rubber(wy, 60)});
+    clearTimeout(wt); wt = setTimeout(() => { wy = 0; G.to(inner, {y: 0, duration: .5, ease: "power3.out"}); }, 120);
+  }, {passive: true});
+})();
+
 /* ---------- sheets (dialog: focus trapped, page behind is inert, Escape closes) ---------- */
 const focusables = root => Array.from(root.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'));
-function setInert(on) { [".top", "#view", ".tabs"].forEach(s => { const el = $(s); if (el) el.inert = on; }); }
+function setInert(on) { [".top", "#view"].forEach(s => { const el = $(s); if (el) el.inert = on; }); }
 function sheet(html) {
   const bg = document.createElement("div"); bg.className = "sheet-bg";
   bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-t"><div class="grab" aria-hidden="true"></div>${html}</div>`;
@@ -984,17 +1235,19 @@ window.addEventListener("hashchange", e => {
   if (popped) NAV_STACK.pop(); else { NAV_STACK.push(h); if (NAV_STACK.length > 30) NAV_STACK.shift(); }
   const dir = TABS.includes(next.tab) && TABS.includes(prev) ? TABS.indexOf(next.tab) - TABS.indexOf(prev) : 0;
   $("#tip").hidden = true;
+  const fromMenu = MENU_OPEN;
+  if (fromMenu) closeMenu({focus: false});
   const restore = popped && SCROLLS[h] != null ? SCROLLS[h] : 0;
   render({dir: prev && dir ? dir : 0, fade: !dir, scroll: restore});
+  if (fromMenu) { const b = !$("#topback").hidden ? $("#topback") : $("#menubtn"); b.focus({preventScroll: true}); }
   if (!moving()) scrollTo(0, restore);                        // animated renders restore inside paint()
 });
 $("#topback").onclick = goBack;
-$("#gear").onclick = () => settings();
+$("#menubtn").onclick = () => MENU_OPEN ? closeMenu() : openMenu();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 if (localStorage.getItem(KEY_STORE)) {
   BOOTING = true; document.body.classList.remove("locked");
   $("#view").innerHTML = skeleton(); $("#fresh").textContent = "";
-  placeInd(false);
 }
 load(); setInterval(load, 5 * 60 * 1000);
 setInterval(() => { if (UNLOCKED) setFresh(); }, 60 * 1000);
