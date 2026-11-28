@@ -364,6 +364,7 @@ function home() {
       <li><span class="k"><span class="term" data-t="win rate">Win rate</span></span><span class="v">${a.total_trades ? wr + "%" : "No trades yet"}${a.total_trades ? `<small>${a.wins} of ${a.total_trades} trades</small>` : ""}</span></li>
       <li><span class="k">Ideas tested</span><span class="v">${DATA.research.tests}<small>${DATA.research.passed} passed</small></span></li>
     </ul>
+    ${labRow()}
     <h2 class="sec">Latest <a href="#feed">See all</a></h2>
     ${latest.length ? `<div class="rows">${latest.map(f => feedItem(f, true)).join("")}</div>` : emptyFeed("all")}
   </div>`;
@@ -441,6 +442,114 @@ function bindFeed() {
     }}));
   });
 }
+
+/* ---------- lab (subview of Home: batch screens, badges, shelf, arena) ---------- */
+const fmtN = n => (Number(n) || 0).toLocaleString("en-US");
+const runName = id => String(id || "").replace(/^BATCH_SCREEN_/, "Batch screen ").replace(/_/g, " ");
+const RUN_STATE = {finished: "Finished", running: "Running", stale: "No update for a while", idle: "Idle", locked: "Locked, not run yet"};
+function labRow() {
+  const L = DATA.lab; if (!L) return "";
+  const surv = L.runs.reduce((a, r) => a + (r.survivors || 0), 0), ar = L.arena;
+  const sub = `${fmtN(L.n_trials)} attempts so far, ${surv} survivor${surv === 1 ? "" : "s"}`;
+  const ar_t = ar ? `${plain(ar.name)}: ${ar.n_trades ? `${ar.n_trades} trade${ar.n_trades === 1 ? "" : "s"}, ${fmtR(ar.totalR)}` : "0 trades yet"}` : "";
+  return `<a class="labrow" href="#lab"><span class="lr-txt"><b>Lab</b><span>${esc(sub)}</span>${ar_t ? `<span>${esc(ar_t)}</span>` : ""}</span>${CHEV}</a>`;
+}
+function xpBar(r) {
+  const p = r.total ? Math.min(1, r.done / r.total) : 0;
+  return `<div class="xp" role="progressbar" aria-label="${esc(runName(r.id))} progress" aria-valuemin="0" aria-valuemax="${r.total}" aria-valuenow="${r.done}">
+    <span class="xp-fill" data-p="${p}" style="transform:scaleX(${p})"></span></div>
+    <div class="xp-lbl"><span class="num">${fmtN(r.done)} / ${fmtN(r.total)}</span><span>${r.updated ? (r.status === "locked" ? "Locked " : "Updated ") + esc(ago(r.updated)) : ""}</span></div>`;
+}
+function runCard(r, i) {
+  const st = RUN_STATE[r.status] || esc(r.status);
+  const stats = r.passed_first_screen == null ? "" : `<ul class="ledger lab-ledger">
+    <li><span class="k">Passed the first screen</span><span class="v">${fmtN(r.passed_first_screen)}</span></li>
+    <li><span class="k">Survived every test</span><span class="v">${fmtN(r.survivors)}</span></li></ul>`;
+  const grid = r.grid && r.grid.length ? `<canvas class="kgrid" data-run="${i}" role="img" aria-label="${fmtN(r.total)} variants, ${fmtN(r.passed_first_screen)} passed the first screen"></canvas>
+    <div class="klegend"><span><i class="sw out"></i>Knocked out</span><span><i class="sw in"></i>Passed first screen</span></div>
+    <ul class="fams">${r.grid.map(g => `<li><span>${esc(plain(g.family))}</span><span class="num">${fmtN(g.pass)} of ${fmtN(g.n)}</span></li>`).join("")}</ul>` : "";
+  return `<article class="run lab-sec"><div class="run-head"><b>${esc(runName(r.id))}</b><span class="state ${r.status === "finished" || r.status === "running" ? "running" : "building"}">${st}</span></div>
+    ${xpBar(r)}${stats}${grid}</article>`;
+}
+function arenaChart(eq) {
+  if (!eq || eq.length < 2) return "";
+  const W = Math.round(chartWidth()) - 34, H = 120, T = 10, B = 14, vs = eq.map(p => p.v);
+  const lo0 = Math.min(0, ...vs), hi0 = Math.max(0, ...vs), pad = (hi0 - lo0) * .15 || 1, lo = lo0 - pad, hi = hi0 + pad;
+  const x = i => i * W / (eq.length - 1), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const d = eq.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join("");
+  return `<svg class="arena-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Running total in R after each closed trade, now ${fmtR(vs[vs.length - 1])}">
+    <line class="base" x1="0" x2="${W}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}"/><path class="line ${signCls(vs[vs.length - 1])}" d="${d}"/></svg>`;
+}
+function arena(a) {
+  if (!a) return `<div class="empty"><b>No lab bot running.</b>A new one starts when an idea passes the screen.</div>`;
+  const ts = a.test_score;
+  const rows = a.trades.length ? `<div class="rows">${a.trades.map(t => `<div class="row k-${t.R > 0 ? "win" : "loss"}">${glyph(t.R > 0 ? "win" : "loss")}
+    <div class="body"><div class="ttl">${esc(t.pair)} ${t.R > 0 ? "won" : "lost"}</div><div class="meta">${esc(dayKey(t.t))}, ${esc(timeOf(t.t))}</div></div>
+    <div class="amt ${signCls(t.R)}">${fmtR(t.R)}</div></div>`).join("")}</div>` : "";
+  return `<article class="arena lab-sec"><div class="run-head"><div><b>${esc(plain(a.name))}</b><div class="code">${esc(a.bot)}</div></div>
+      <span class="state ${esc(a.status)}">${a.status === "running" ? "Running" : "Retired"}</span></div>
+    <div class="recs"><div class="rec"><b>${a.n_trades}</b><span>Trades</span></div><div class="rec"><b>${a.wins}${MINUS}${a.n_trades - a.wins}</b><span>Won, lost</span></div>
+      <div class="rec"><b>${fmtR(a.totalR)}</b><span class="term" data-t="r">Total R</span></div><div class="rec"><b>${a.open}</b><span>Open</span></div></div>
+    ${a.n_trades ? arenaChart(a.equity) : `<div class="chart-empty">0 trades yet. The line starts after its first trade closes.</div>`}
+    ${ts ? `<p class="note">Screen result: ${ts.trades} past trades, ${ts.win_rate}% won, ${fmtR(ts.avgR)} per trade.</p>` : ""}
+    ${a.last ? `<p class="note">Last check-in ${esc(ago(a.last))}.</p>` : ""}${rows}</article>`;
+}
+function lab() {
+  const L = DATA.lab;
+  const back = `<a class="back" href="#home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Home</a>`;
+  if (!L) return `${back}<h1 class="page-title">Lab</h1><div class="empty"><b>Nothing to show yet.</b>Lab numbers arrive with the next desk update.</div>`;
+  const pg = L.progress || {}, recent = pg.recent || [];
+  const freshTxt = pg.present ? (pg.stale ? "Live progress hasn't updated for a while" : pg.updated_at ? "Live progress updated " + ago(pg.updated_at) : "") : "";
+  return `${back}<h1 class="page-title">Lab</h1><p class="page-sub">Every idea the desk tried, and what is left standing. Most ideas fail. That is normal.</p>
+  <section class="tally lab-sec"><span class="tally-n num" id="ntr" data-n="${L.n_trials || 0}">${fmtN(L.n_trials)}</span><span class="tally-k">Total attempts, counting every version tested</span></section>
+  <ul class="lbadges lab-sec" aria-label="Levels">${L.badges.map(b => `<li class="lb ${b.earned ? "on" : ""}"><b class="num">${fmtN(b.n)}</b><span>${esc(b.label)}</span><small>${esc(plain(b.note))}</small></li>`).join("")}</ul>
+  <h2 class="sec">Batch runs</h2>${freshTxt ? `<p class="lab-fresh">${esc(freshTxt)}.</p>` : ""}
+  ${L.runs.length ? L.runs.map(runCard).join("") : `<div class="empty"><b>No batch runs yet.</b></div>`}
+  ${recent.length ? `<h2 class="sec">Just tested</h2><ul class="recent lab-sec">${recent.slice().reverse().map(x => `<li class="${x.verdict}"><span>${esc(plain(x.label))}</span><span>${x.verdict === "pass" ? "Passed" : "Out"}</span></li>`).join("")}</ul>` : ""}
+  <h2 class="sec">Survivor shelf</h2>
+  ${L.shelf.length ? `<ul class="shelf lab-sec">${L.shelf.map(s => `<li><b>${esc(plain(s.label))}</b><span>${esc(runName(s.run))}${s.trades != null ? `, ${s.trades} trades` : ""}${s.avgR != null ? `, ${fmtR(s.avgR)} per trade` : ""}</span></li>`).join("")}</ul>`
+    : `<div class="shelf-empty lab-sec"><b>No survivors yet.</b>An idea lands here only after it passes every test, including the luck check.</div>`}
+  <h2 class="sec">Arena</h2><p class="lab-fresh">The lab bot on the demo account, with tiny bets.</p>
+  ${arena(L.arena)}`;
+}
+function drawGrid(cv, run, prog) {
+  const css = getComputedStyle(document.documentElement);
+  const cOut = css.getPropertyValue("--cell-out").trim() || "#ccc", cIn = css.getPropertyValue("--signal").trim() || "#1a56db";
+  const cAlive = css.getPropertyValue("--cell-alive").trim() || "#888";
+  const pcs = getComputedStyle(cv.parentElement), W = Math.floor(cv.parentElement.clientWidth - parseFloat(pcs.paddingLeft) - parseFloat(pcs.paddingRight)), S = 4, GAP = 1, P = S + GAP, cols = Math.max(20, Math.floor((W + GAP) / P)), FG = 4;
+  let rows = 0; run.grid.forEach(g => rows += Math.ceil(g.n / cols));
+  const H = rows * P + (run.grid.length - 1) * FG, dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.width = W + "px"; cv.style.height = H + "px"; }
+  const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  let y0 = 0, k = 0;
+  run.grid.forEach(g => {
+    for (let i = 0; i < g.n; i++, k++) {
+      const pass = g.bits[i] === "1", gone = !pass && ((k * 2654435761) % 1000) / 1000 < prog;   // hashed order: knockouts scatter
+      ctx.fillStyle = pass ? (prog >= 1 ? cIn : cAlive) : gone ? cOut : cAlive;
+      ctx.fillRect((i % cols) * P, y0 + Math.floor(i / cols) * P, S, S);
+    }
+    y0 += Math.ceil(g.n / cols) * P + FG;
+  });
+}
+function bindLab() {
+  const L = DATA.lab; if (!L) return;
+  const cvs = $$(".kgrid");
+  cvs.forEach(cv => {
+    const run = L.runs[+cv.dataset.run];
+    if (!moving()) { drawGrid(cv, run, 1); return; }
+    drawGrid(cv, run, 0);
+    const o = {p: 0};
+    track(G.to(o, {p: 1, duration: 1.6, delay: .35, ease: "power1.inOut", onUpdate: () => drawGrid(cv, run, o.p), onComplete: () => drawGrid(cv, run, 1)}));
+  });
+  const n = $("#ntr");
+  if (moving()) {
+    const secs = $$(".lab-sec");
+    if (secs.length) track(G.fromTo(secs, {autoAlpha: 0, scale: .97}, {autoAlpha: 1, scale: 1, duration: .4, stagger: .05, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+    $$(".xp-fill").forEach(f => track(G.fromTo(f, {scaleX: 0}, {scaleX: +f.dataset.p, duration: .8, delay: .15, ease: "power2.out"})));
+    if (n) { const v = +n.dataset.n, o = {v: Math.round(v * .9)}; track(G.to(o, {v, duration: .9, ease: "power2.out", onUpdate: () => n.textContent = fmtN(Math.round(o.v)), onComplete: () => n.textContent = fmtN(v)})); }
+  }
+}
+window.addEventListener("resize", () => { if (CUR_TAB === "lab" && DATA && DATA.lab) $$(".kgrid").forEach(cv => { cv.width = 0; drawGrid(cv, DATA.lab.runs[+cv.dataset.run], 1); }); });
 
 /* ---------- bots ---------- */
 function botCard(b) {
@@ -540,18 +649,21 @@ window.addEventListener("resize", () => placeInd(false));
 /* ---------- render + transitions ---------- */
 function render(opts = {}) {
   const view = $("#view");
-  const tab = TABS.includes((location.hash || "#home").slice(1)) ? (location.hash || "#home").slice(1) : "home";
-  $$(".tabs a").forEach(a => a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  const route = (location.hash || "#home").slice(1);
+  const tab = TABS.includes(route) || route === "lab" ? route : "home";   // lab is a subview of Home, not a fifth tab
+  const navTab = tab === "lab" ? "home" : tab;
+  $$(".tabs a").forEach(a => a.dataset.tab === navTab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.body.classList.toggle("locked", !UNLOCKED);
   if (UNLOCKED) placeInd(!!opts.dir && moving());
   document.body.classList.toggle("live", !!(UNLOCKED && DATA && DATA.account && DATA.account.mode === "LIVE"));
   const paint = () => {
     killView();
     if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; return; }
-    view.innerHTML = ({home, feed, bots, learn}[tab])();
+    view.innerHTML = ({home, feed, bots, learn, lab}[tab])();
     CUR_TAB = tab;
     if (tab === "home") { bindChart(); const ctl = $("#ctl"); if (ctl) ctl.onclick = e => { if (!e.target.closest(".term")) flip(); }; if (ENTRANCE) { ENTRANCE = false; homeEntrance(); } }
     if (tab === "feed") bindFeed();
+    if (tab === "lab") bindLab();
     const st = $("#settings"); if (st) st.onclick = () => settings();
   };
   if (!moving() || !view.childElementCount || !(opts.dir || opts.fade)) { paint(); return; }
@@ -664,7 +776,8 @@ async function writeSwitch(tok, entries) {
 
 /* ---------- boot ---------- */
 window.addEventListener("hashchange", () => {
-  const next = (location.hash || "#home").slice(1), dir = TABS.indexOf(next) - TABS.indexOf(CUR_TAB);
+  const next = (location.hash || "#home").slice(1);
+  const dir = next === "lab" || CUR_TAB === "lab" ? 0 : TABS.indexOf(next) - TABS.indexOf(CUR_TAB);
   $("#tip").hidden = true;
   render({dir: CUR_TAB && dir ? dir : 0, fade: !dir});
   scrollTo(0, 0);
