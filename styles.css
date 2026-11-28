@@ -463,7 +463,46 @@ a.chip:active{transform:scale(.97)}
   .tabs a span{font-size:.71875rem;font-stretch:86%;letter-spacing:0}
 }
 
+/* top bar: translucent + blurred where supported (solid canvas otherwise), so content reads as scrolling under it */
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .top{background:color-mix(in srgb,var(--canvas) 84%,transparent);-webkit-backdrop-filter:saturate(1.4) blur(16px);backdrop-filter:saturate(1.4) blur(16px)}
+}
+/* reader back control: lives in the fixed top bar on deep-dive and Lab views, so it never scrolls away */
+.topback{display:inline-flex;align-items:center;gap:2px;min-height:var(--tap);min-width:var(--tap);margin-left:-10px;padding:0 12px 0 4px;border-radius:12px;
+  color:var(--signal);font-weight:600;font-stretch:102%;text-decoration:none;transition:transform .15s ease-out}
+.topback[hidden]{display:none}
+.topback:active{transform:scale(.97)}
+.topback svg{width:24px;height:24px;flex:none}
+body.reading .brand{display:none}
+
+/* Today: research ranking (not trade signals). Quiet bars, neutral ink, no green/red */
+.sigs .sec{margin-top:24px}
+.sig-note{font-size:.875rem;color:var(--ink-2);margin:0 0 8px;max-width:60ch}
+.siglist{list-style:none;margin:0;padding:0;border-top:1px solid var(--hair)}
+.sig{padding:4px 0 12px;border-bottom:1px solid var(--hair)}
+.sig-top{display:flex;align-items:center;gap:8px;min-height:var(--tap)}
+.sig-tk{flex:none;display:inline-flex;align-items:center;min-height:var(--tap);min-width:var(--tap);padding:0;border:0;background:none;cursor:pointer;
+  font-weight:680;font-stretch:110%;font-size:1.0625rem;letter-spacing:-.005em;color:var(--ink);
+  text-decoration:underline;text-decoration-color:var(--hair-strong);text-underline-offset:4px;text-decoration-thickness:1px;transition:transform .15s ease-out}
+.sig-tk:active{transform:scale(.97)}
+.sig-tk.plain{text-decoration:none;cursor:default}
+.sig-meta{flex:1;min-width:0;display:flex;align-items:center;gap:8px;overflow:hidden}
+.sig-meta .vd{margin-left:0}
+.sig-fresh{font-size:.8125rem;color:var(--ink-3);white-space:nowrap}
+.sig-score{flex:none;display:flex;align-items:center;gap:10px}
+.sig-bar{display:block;width:56px;height:4px;border-radius:2px;background:var(--rule);overflow:hidden}
+.sig-bar i{display:block;height:100%;background:var(--ink-3);transform-origin:0 50%}
+.sig-score b{min-width:2.2ch;text-align:right;font-weight:650;font-size:.9375rem}
+.sig-why{display:block;width:100%;min-height:var(--tap);margin:-10px 0 -10px;padding:0;border:0;background:none;text-align:left;cursor:pointer;
+  color:var(--ink-2);font-size:.9375rem;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sig-why[aria-expanded="true"]{white-space:normal;padding:10px 0}
+.schips{position:relative;display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;pointer-events:none}
+.schip{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;box-shadow:inset 0 0 0 1px var(--hair);
+  font-size:.6875rem;font-weight:600;font-stretch:104%;letter-spacing:.01em;color:var(--ink-2)}
+.lead{scroll-margin-top:calc(var(--safe-t) + var(--top-h) + 8px)}
+
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition-duration:0s!important;animation-duration:0s!important}
   .sk{animation:none}
+  .topback:active,.sig-tk:active{transform:none}
 }

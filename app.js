@@ -275,12 +275,12 @@ const notAdvice = `<p class="foot">Research notes, not advice. You make every mo
 
 /* ---------- Today: daily leads ---------- */
 const DISP = {queue: "Queued for a note", covered: "Already has a note", ignore: "Noted, no action", other: ""};
-function leadItem(it) {
+function leadItem(it, id) {
   const url = safeUrl(it.url);
   const meta = [it.source ? esc(plain(it.source)) : "", it.post_date ? "posted " + esc(dateShort(it.post_date)) : "",
     it.lag !== null && it.lag !== undefined && it.lag !== "" ? (String(it.lag) === "0" ? "same day" : esc(it.lag) + (/^\d+$/.test(String(it.lag)) ? (it.lag === "1" ? " day late" : " days late") : "")) : ""].filter(Boolean);
   const disp = it.disp_key ? DISP[it.disp_key] || plain(it.disposition) : (it.disposition ? plain(it.disposition) : "");
-  return `<article class="lead ent">
+  return `<article class="lead ent"${id ? ` id="${esc(id)}"` : ""}>
     <div class="lead-top"><span class="tk">${esc(plain(it.topic))}</span>${disp ? `<span class="disp d-${esc(it.disp_key || "other")}">${esc(disp)}</span>` : ""}</div>
     ${it.what ? `<p class="lead-what">${md(it.what)}</p>` : ""}
     ${it.why ? `<p class="lead-why">${md(it.why)}</p>` : ""}
@@ -289,9 +289,54 @@ function leadItem(it) {
     <div class="lead-meta"><span>${meta.join(" · ")}</span>${url ? `<a class="src" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open post${OUT_ICO}</a>` : ""}</div>
   </article>`;
 }
+/* ---------- Today: research ranking (invest/signals.csv). A research ranking, not trade signals. ---------- */
+const SIGNALS = () => (DATA && DATA.signals) || {present: false, rows: []};
+const leadTicker = it => { const m = String(it && it.topic || "").trim().match(/^\$?([A-Z][A-Z0-9]{0,5}(?:[.\-][A-Z0-9]{1,3})?)\b/); return m ? m[1] : null; };
+const SRC_LABEL = {insider_buy: "Form 4", insider_buy_10b51: "Form 4, 10b5-1 plan", form4: "Form 4", insider: "Form 4", "13f_add": "13F", "13f": "13F",
+  congress_buy: "Congress", congress: "Congress", dd_study: "Note", dd_watch: "Note", dd_pass: "Note", dd: "Note",
+  fundamentals_pos: "Fundamentals", fundamentals: "Fundamentals", news: "News"};
+function srcChips(src) {
+  const seen = new Set(), out = [];
+  (src || []).forEach(t => {
+    const l = SRC_LABEL[t] || String(t).replace(/[_-]+/g, " ").replace(/\b(buy|sell|order)s?\b/gi, "").replace(/\s+/g, " ").trim().replace(/^./, c => c.toUpperCase());
+    if (l && !seen.has(l)) { seen.add(l); out.push(`<span class="schip">${esc(l)}</span>`); }
+  });
+  return out.join("");
+}
+const freshLbl = d => d == null ? "" : d === 0 ? "Today" : d === 1 ? "1 day old" : `${d} days old`;
+function sigRow(r, leadIds) {
+  const d = ddFor(r.ticker), lead = !d && leadIds[r.ticker];
+  const tk = d ? `<a class="sig-tk" href="#dd/${encodeURIComponent(d.id)}" aria-label="${esc(r.ticker)}: open the deep-dive">${esc(r.ticker)}</a>`
+    : lead ? `<button class="sig-tk" type="button" data-jump="${esc(lead)}" aria-label="${esc(r.ticker)}: jump to the lead">${esc(r.ticker)}</button>`
+    : `<span class="sig-tk plain">${esc(r.ticker)}</span>`;
+  const meta = [r.dd_verdict ? verdictTag(r.dd_verdict) : "", r.freshness_days != null ? `<span class="sig-fresh num">${esc(freshLbl(r.freshness_days))}</span>` : ""].filter(Boolean).join("");
+  return `<li class="sig">
+    <div class="sig-top">${tk}<span class="sig-meta">${meta}</span>
+      <span class="sig-score"><span class="sig-bar" aria-hidden="true"><i style="transform:scaleX(${(r.score / 100).toFixed(2)})"></i></span><b class="num"><span class="sr">Score </span>${r.score}<span class="sr"> of 100</span></b></span></div>
+    ${r.reason ? `<button class="sig-why" type="button" aria-expanded="false">${esc(plain(r.reason))}</button>` : ""}
+    ${(r.sources || []).length ? `<div class="schips" aria-label="Sources">${srcChips(r.sources)}</div>` : ""}
+  </li>`;
+}
+function signalsSec(leadIds) {
+  const S = SIGNALS(), rows = S.rows || [];
+  const head = `<h2 class="sec ent" id="sig-h">Research ranking</h2>`;
+  if (!rows.length) return `<section class="sigs" aria-labelledby="sig-h">${head}<p class="quiet ent">No research ranking yet.</p></section>`;
+  const n = S.n_total || rows.length;
+  return `<section class="sigs" aria-labelledby="sig-h">${head}
+    <p class="sig-note ent">Research ranking, not trade signals. ${n > rows.length ? `Top ${rows.length} of ${n}` : `${rows.length} name${rows.length === 1 ? "" : "s"}`}${S.as_of ? `, scored ${esc(dateShort(S.as_of))}` : ""}. Scores are out of 100.</p>
+    <ol class="siglist ent">${rows.map(r => sigRow(r, leadIds)).join("")}</ol></section>`;
+}
+function bindToday() {
+  bindInsider();                                               // same in-page jump buttons as Insider
+  $$(".sig-why").forEach(b => b.onclick = () => b.setAttribute("aria-expanded", b.getAttribute("aria-expanded") !== "true"));
+}
 function today() {
   const I = INV(), days = I.leads || [], latest = days[0];
   const fullDate = dayNoon(deskDay(new Date())).toLocaleDateString("en-US", {timeZone: DESK_TZ, weekday: "long", month: "long", day: "numeric"});
+  const leadIds = {}, idFor = it => {                         // newest lead per ticker gets an anchor
+    const t = leadTicker(it); if (!t || leadIds[t]) return null;
+    return (leadIds[t] = "lead-" + t);
+  };
   let body;
   if (!days.length) {
     body = `<div class="empty ent"><b>No leads yet.</b>The scan reads the daily sources each weekday morning. Next scan: ${esc(nextScan())}.</div>`;
@@ -300,13 +345,13 @@ function today() {
       const n = d.n_items || d.items.length;
       return `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${n} lead${n === 1 ? "" : "s"}</span></h2>
         ${d.scanned && i === 0 ? `<p class="scanned ent">Scanned ${esc(plain(d.scanned))}</p>` : ""}
-        <div class="leads">${d.items.length ? d.items.map(leadItem).join("") : `<p class="quiet">Nothing worth noting.</p>`}</div>`;
+        <div class="leads">${d.items.length ? d.items.map(it => leadItem(it, idFor(it))).join("") : `<p class="quiet">Nothing worth noting.</p>`}</div>`;
     }).join("");
   }
   const sub = `${esc(fullDate)}. Leads tell us where to look, never what to own.`;
   const insD = (INSIDER().days || [])[0], insN = insD ? insD.n_items : 0;
   const dd = (I.deepdives || [])[0], sc = I.scorecard || [], ahead = sc.filter(r => r.excess != null && r.excess > 0).length;
-  return `<h1 class="page-title ent">Today</h1><p class="page-sub ent">${sub}</p>${body}
+  return `<h1 class="page-title ent">Today</h1><p class="page-sub ent">${sub}</p>${signalsSec(leadIds)}${body}
     <h2 class="sec ent">On the desk</h2>
     <ul class="ledger links ent">
       <li><a href="${dd ? "#dd/" + encodeURIComponent(dd.id) : "#deepdives"}"><span class="k">Latest note</span><span class="v">${dd ? `${esc(dd.ticker)} ${verdictTag(dd.verdict)}` : "None yet"}</span>${CHEV}</a></li>
@@ -334,7 +379,7 @@ function deepdives() {
 }
 function reader(id) {
   const d = (INV().deepdives || []).find(x => x.id === id);
-  const back = `<a class="back" href="#deepdives">${BACK_ICO}Deep-dives</a>`;
+  const back = "";                     // back control lives in the pinned top bar (#topback)
   if (!d) return `${back}<div class="empty"><b>This note isn't here.</b>It may have been renamed. Pick it from the list.</div>`;
   const vd = d.verdict ? VERDICT[d.verdict] : null;
   const block = b => b.k === "li" ? `<li>${md(b.t)}</li>` : b.k === "h" ? `<h4>${md(b.t)}</h4>` : b.k === "more" ? `<p class="trim">${esc(b.t)}</p>` : `<p>${md(b.t)}</p>`;
@@ -702,7 +747,7 @@ function arena(a) {
 }
 function lab() {
   const L = DATA.lab;
-  const back = `<a class="back" href="#today">${BACK_ICO}Today</a>`;
+  const back = "";
   if (!L) return `${back}<h1 class="page-title">Lab</h1><div class="empty"><b>Nothing to show yet.</b>Lab numbers arrive with the next desk update.</div>`;
   const pg = L.progress || {}, recent = pg.recent || [];
   const freshTxt = pg.present ? (pg.stale ? "Live progress hasn't updated for a while" : pg.updated_at ? "Live progress updated " + ago(pg.updated_at) : "") : "";
@@ -815,15 +860,41 @@ function placeInd(animate) {
 window.addEventListener("resize", () => placeInd(false));
 
 /* ---------- routing, render + transitions ---------- */
-function route() {
-  let r = decodeURIComponent((location.hash || "#today").slice(1));
+function route(h) {
+  let r = decodeURIComponent((h || location.hash || "#today").slice(1));
   if (OLD_ROUTES[r]) r = OLD_ROUTES[r];
   if (r.startsWith("dd/")) return {tab: "dd", id: r.slice(3), nav: "deepdives"};
   if (r === "lab") return {tab: "lab", nav: null};
   return TABS.includes(r) ? {tab: r, nav: r} : {tab: "today", nav: "today"};
 }
+/* ---------- reader back control: pinned in the top bar on every detail / reader view ---------- */
+const READERS = {dd: {href: "#deepdives", label: "Deep-dives"}, lab: {href: "#today", label: "Today"}};
+const TAB_LABEL = {today: "Today", news: "News", insider: "Insider", portfolio: "Portfolio", deepdives: "Deep-dives", scorecard: "Scorecard", watchlist: "Watchlist"};
+let NAV_STACK = [], SCROLLS = {};
+const curHash = () => location.hash || "#today";
+const prevTabHash = () => {                                    // the list we came from, if it is a tab
+  const p = NAV_STACK.length > 1 ? NAV_STACK[NAV_STACK.length - 2] : null;
+  return p && TABS.includes(route(p).nav) ? p : null;
+};
+function setBack(rt) {
+  const r = READERS[rt.tab], b = $("#topback"), on = !!(r && UNLOCKED);
+  document.body.classList.toggle("reading", on);
+  if (!b) return;
+  b.hidden = !on;
+  if (!on) return;
+  const p = prevTabHash(), lbl = p ? TAB_LABEL[route(p).nav] : r.label;
+  b.setAttribute("href", p || r.href);
+  b.querySelector(".tb-l").textContent = lbl;
+  b.setAttribute("aria-label", "Back to " + lbl);
+}
+function goBack(e) {
+  if (e) e.preventDefault();
+  if (prevTabHash()) history.back();                           // same path as edge-swipe and the browser back button
+  else location.hash = $("#topback").getAttribute("href") || "#today";
+}
 function render(opts = {}) {
   const view = $("#view"), rt = route();
+  setBack(rt);
   $$(".tabs a").forEach(a => a.dataset.tab === rt.nav ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.body.classList.toggle("locked", !UNLOCKED);
   if (UNLOCKED) placeInd(!!opts.dir && moving());
@@ -836,9 +907,11 @@ function render(opts = {}) {
     if (rt.tab === "portfolio") bindPort();
     if (rt.tab === "watchlist") bindWatch();
     if (rt.tab === "insider") bindInsider();
+    if (rt.tab === "today") bindToday();
     if (rt.tab === "lab") bindLab();
     $$("tr.go").forEach(tr => tr.onclick = e => { if (!e.target.closest("a")) location.hash = "#dd/" + encodeURIComponent(tr.dataset.dd); });
     if (ENTRANCE && rt.tab !== "lab") { ENTRANCE = false; entrance(); }
+    if (opts.scroll != null) scrollTo(0, opts.scroll);
   };
   if (!moving() || !view.childElementCount || !(opts.dir || opts.fade)) { paint(); return; }
   G.killTweensOf(view);
@@ -899,13 +972,23 @@ function settings() {
 }
 
 /* ---------- boot ---------- */
-window.addEventListener("hashchange", () => {
-  const next = route(), prev = CUR_TAB;
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+NAV_STACK = [curHash()];
+// a small in-app stack: back (on-screen, browser, iOS edge-swipe) returns to the list at the same scroll position
+window.addEventListener("hashchange", e => {
+  const next = route(), prev = CUR_TAB, h = curHash();
+  let oldH = NAV_STACK[NAV_STACK.length - 1];
+  try { oldH = new URL(e.oldURL).hash || "#today"; } catch (err) {}
+  SCROLLS[oldH] = scrollY;
+  const popped = NAV_STACK.length > 1 && NAV_STACK[NAV_STACK.length - 2] === h;
+  if (popped) NAV_STACK.pop(); else { NAV_STACK.push(h); if (NAV_STACK.length > 30) NAV_STACK.shift(); }
   const dir = TABS.includes(next.tab) && TABS.includes(prev) ? TABS.indexOf(next.tab) - TABS.indexOf(prev) : 0;
   $("#tip").hidden = true;
-  render({dir: prev && dir ? dir : 0, fade: !dir});
-  scrollTo(0, 0);
+  const restore = popped && SCROLLS[h] != null ? SCROLLS[h] : 0;
+  render({dir: prev && dir ? dir : 0, fade: !dir, scroll: restore});
+  if (!moving()) scrollTo(0, restore);                        // animated renders restore inside paint()
 });
+$("#topback").onclick = goBack;
 $("#gear").onclick = () => settings();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 if (localStorage.getItem(KEY_STORE)) {
