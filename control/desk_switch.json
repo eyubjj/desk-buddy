@@ -1,0 +1,5 @@
+{
+  "entries": "on",
+  "by": "setup",
+  "note": "entries=off pauses NEW entries only. Never closes trades, never changes paper/live, never clears HALT_PAPER."
+}
