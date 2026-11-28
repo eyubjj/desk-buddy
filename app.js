@@ -148,6 +148,7 @@ async function tryUnlock(pass) {
   const key = await deriveKey(pass, ENVELOPE.salt, ENVELOPE.iter);
   const data = await decryptWith(key);
   await rememberKey(key);
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {} // best-effort: ask iOS not to evict the key
   DATA = data; UNLOCKED = true; ENTRANCE = true;
   localStorage.removeItem("deskbuddy_data");
   setFresh();
@@ -164,7 +165,27 @@ function setFresh() {
   el.textContent = (OFFLINE ? "Offline, updated " : "Updated ") + ago(DATA.generated_utc);
   el.classList.toggle("warn", OFFLINE || age > 45);
 }
-async function load() {
+let LOADING = false, LOAD_AGAIN = false;
+async function load() {               // one load at a time; a call during a load queues one trailing run
+  if (LOADING) { LOAD_AGAIN = true; return; }
+  LOADING = true;
+  try { await loadOnce(); }
+  finally {
+    LOADING = false;
+    if (LOAD_AGAIN) { LOAD_AGAIN = false; load(); }
+  }
+}
+function kdfMatches() {
+  try {
+    const meta = JSON.parse(localStorage.getItem(KDF_STORE) || "null");
+    return !!(meta && ENVELOPE && meta.salt === ENVELOPE.salt && meta.iter === ENVELOPE.iter);
+  } catch (e) { return false; }
+}
+function keepKeyAfterError() {        // transient failure: keep the stored key, retry on the next load()
+  if (UNLOCKED && DATA) { setFresh(); BOOTING = false; return; }
+  UNLOCKED = false; DATA = null; setFresh(); render(BOOTING ? {fade: true} : {}); BOOTING = false;
+}
+async function loadOnce() {
   localStorage.removeItem("deskbuddy_data");
   let offline = false;
   try {
@@ -184,10 +205,22 @@ async function load() {
   }
   OFFLINE = offline;
   if (!ENVELOPE) { UNLOCKED = false; DATA = null; setFresh(); render(); BOOTING = false; return; }
-  try {
-    const key = await importStoredKey();
-    if (key) {
-      const fresh = await decryptWith(key);
+  let key = null;
+  try { key = await importStoredKey(); } catch (e) { return keepKeyAfterError(); }
+  if (key) {   // null key = no key, or salt/iter changed (real rekey): lock below
+    let fresh = null;
+    try { fresh = await decryptWith(key); }
+    catch (e) {
+      // forget the key only for a wrong key: same salt/iter, OperationError twice in a row
+      if (!(e && e.name === "OperationError") || !kdfMatches()) return keepKeyAfterError();
+      try { fresh = await decryptWith(key); }
+      catch (e2) {
+        if (!(e2 && e2.name === "OperationError")) return keepKeyAfterError();
+        localStorage.removeItem(KEY_STORE);
+        localStorage.removeItem(KDF_STORE);
+      }
+    }
+    if (fresh) {
       const same = UNLOCKED && DATA && DATA.generated_utc === fresh.generated_utc;
       DATA = fresh; UNLOCKED = true;
       setFresh();
@@ -196,9 +229,6 @@ async function load() {
       if (!offline) loadSwitch();
       return;
     }
-  } catch (e) {
-    localStorage.removeItem(KEY_STORE);
-    localStorage.removeItem(KDF_STORE);
   }
   UNLOCKED = false; DATA = null; setFresh(); render(BOOTING ? {fade: true} : {}); BOOTING = false;
 }
