@@ -1,28 +1,19 @@
-/* Desk Buddy: read-only trading desk viewer + one pause switch. No trading buttons. */
-const REPO = "eyubjj/desk-buddy";             // public app repo; holds only the encrypted site + the switch file
-const SWITCH_PATH = "control/desk_switch.json";
-const TOKEN_KEY = "deskbuddy_token";
-const KEY_STORE = "deskbuddy_key";            // raw AES key, local to this phone
+/* Desk Buddy: private, read-only investment research desk (daily leads, news briefing, read-only paper book, deep-dives,
+   scorecard vs SPY, watchlist)
+   plus the paused forex Lab as an archive. Research notes only: no buy buttons, no broker links, no order code. */
+const KEY_STORE = "deskbuddy_key";            // raw AES key, local to this device
 const KDF_STORE = "deskbuddy_kdf";
-const TABS = ["home", "feed", "bots", "learn"];
-let DATA = null, SWITCH = null, SWITCH_STATE = "loading", FILTER = "all", ENVELOPE = null, UNLOCKED = false, OFFLINE = false;
-let ENTRANCE = true;                          // play the home entrance once per launch / unlock
+const TABS = ["today", "news", "portfolio", "deepdives", "scorecard", "watchlist"];
+const OLD_ROUTES = {home: "today", feed: "today", bots: "today", learn: "today"};
+let DATA = null, ENVELOPE = null, UNLOCKED = false, OFFLINE = false, WL_FILTER = "all";
+let ENTRANCE = true;                          // one entrance per launch / unlock
 let CUR_TAB = null;
 
-/* ---------- glossary ---------- */
+/* ---------- glossary (Lab archive terms only) ---------- */
 const GLOSS = [
-  ["paper trade", "A trade with demo money at real prices. No real money is at risk."],
-  ["pip", "The smallest usual step in a currency price. For EUR/USD that is 0.0001."],
-  ["stop loss", "An exit set before the trade opens. If price moves the wrong way to that level, the bot closes the trade so the loss stays small."],
-  ["profit target", "The price where the bot takes its win and closes the trade."],
   ["R", "The amount a trade risked. +2R means it won twice what it risked. −1R means it lost exactly what it risked."],
-  ["win rate", "The share of closed trades that made money. 6 of 10 is 60%."],
-  ["spread", "The gap between the buy and sell price, paid on every trade. Many small trades pay it many times."],
-  ["edge", "A rule that wins more than it loses over many trades, after costs."],
   ["backtest", "Running an idea on past prices to see how it would have done."],
-  ["lab", "Where ideas that pass the backtest trade the demo account with tiny bets, to check they still work today."],
-  ["drawdown", "How far the account has fallen from its highest point."],
-  ["safety brake", "If the account falls 2% in one day, every bot stops opening trades until the next day."],
+  ["lab", "Where forex ideas that passed the backtest traded a demo account with tiny bets. Paused."],
 ];
 const TERMS = {}; GLOSS.forEach(([w, d]) => TERMS[w.toLowerCase()] = [w, d]);
 
@@ -152,9 +143,8 @@ async function tryUnlock(pass) {
   DATA = data; UNLOCKED = true; ENTRANCE = true;
   localStorage.removeItem("deskbuddy_data");
   setFresh();
-  if (location.hash && location.hash !== "#home") history.replaceState(null, "", "#home");
+  if (!location.hash || route().tab === "lab") history.replaceState(null, "", "#today");
   render({fade: true});
-  loadSwitch();
 }
 
 /* ---------- loading ---------- */
@@ -226,28 +216,10 @@ async function loadOnce() {
       setFresh();
       if (!same) render(BOOTING ? {fade: true} : {});
       BOOTING = false;
-      if (!offline) loadSwitch();
       return;
     }
   }
   UNLOCKED = false; DATA = null; setFresh(); render(BOOTING ? {fade: true} : {}); BOOTING = false;
-}
-async function loadSwitch() {
-  try {
-    const tok = localStorage.getItem(TOKEN_KEY);
-    if (tok) {
-      const r = await fetch(`https://api.github.com/repos/${REPO}/contents/${SWITCH_PATH}`, {headers: {Authorization: "Bearer " + tok, Accept: "application/vnd.github+json"}, cache: "no-store"});
-      if (r.status === 404) SWITCH = {entries: "on"};
-      else if (r.ok) { const j = await r.json(); SWITCH = JSON.parse(atob(j.content.replace(/\n/g, ""))); SWITCH._sha = j.sha; }
-      else throw new Error(r.status);
-    } else {
-      const r = await fetch(`https://raw.githubusercontent.com/${REPO}/main/${SWITCH_PATH}?t=${Date.now()}`, {cache: "no-store"});
-      SWITCH = r.ok ? await r.json() : (r.status === 404 ? {entries: "on"} : null);
-      if (!SWITCH) throw new Error(r.status);
-    }
-    SWITCH_STATE = "ok";
-  } catch (e) { SWITCH = DATA && DATA.switch ? DATA.switch : null; SWITCH_STATE = "failed"; }
-  updateSwitch();
 }
 
 /* ---------- glyphs ---------- */
@@ -262,228 +234,383 @@ const glyph = k => `<span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 
 const CHEV = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
 const LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>';
 
-/* ---------- chart ---------- */
+/* ---------- chart width ---------- */
 function chartWidth() {
   const v = $("#view"), cs = getComputedStyle(v);
   return Math.max(280, Math.min(560, v.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) + 8));
 }
-function chart(eq, start) {
-  if (!eq || eq.length < 2) return `<div class="chart-empty">The balance chart starts after the first trade closes.</div>`;
-  const W = Math.round(chartWidth()), H = 188, T = 22, B = 26, L = 4, R = 10;
-  const vs = eq.map(p => p.v), lo0 = Math.min(start, ...vs), hi0 = Math.max(start, ...vs);
-  const pad = (hi0 - lo0) * .14 || Math.max(1, start * .002), lo = lo0 - pad, hi = hi0 + pad;
-  const x = i => L + i * (W - L - R) / (eq.length - 1), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
-  const pts = eq.map((p, i) => [x(i), y(p.v)]);
-  const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("");
-  const base = y(start), last = pts[pts.length - 1], endCls = signCls(vs[vs.length - 1] - start);
-  const area = `${line}L${last[0].toFixed(1)},${base.toFixed(1)}L${L},${base.toFixed(1)}Z`;
-  const goesUp = vs.find(v => Math.abs(v - start) > .004) > start;
-  const lblY = goesUp ? base + 15 : base - 7;
-  const t0 = eq[0].t || eq[1].t, t1 = eq[eq.length - 1].t;
-  return `<figure class="chart">
-    <svg id="eq" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Balance after each closed trade, from ${money(start)} to ${money(vs[vs.length - 1])}">
-      <defs>
-        <clipPath id="cu"><rect x="0" y="0" width="${W}" height="${base.toFixed(1)}"/></clipPath>
-        <clipPath id="cd"><rect x="0" y="${base.toFixed(1)}" width="${W}" height="${H}"/></clipPath>
-        <clipPath id="rv"><rect id="rvr" x="0" y="-20" width="${W + 20}" height="${H + 40}"/></clipPath>
-      </defs>
-      <line class="base" x1="${L}" x2="${W}" y1="${base.toFixed(1)}" y2="${base.toFixed(1)}"/>
-      <text class="lbl" x="${L}" y="${lblY.toFixed(1)}">Start ${money(start)}</text>
-      <g clip-path="url(#rv)">
-        <path class="a-up" d="${area}" clip-path="url(#cu)"/>
-        <path class="a-down" d="${area}" clip-path="url(#cd)"/>
-        <path class="line" d="${line}"/>
-        <circle class="end ${endCls}" cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="5.5"/>
-      </g>
-      <line class="scrub" x1="0" x2="0" y1="${T - 8}" y2="${H - B}"/>
-      <circle class="sdot" r="4.5" cx="0" cy="0"/>
-      ${t0 ? `<text class="lbl" x="${L}" y="${H - 6}">${esc(shortDate(t0))}</text>` : ""}
-      ${t1 ? `<text class="lbl" x="${W - 2}" y="${H - 6}" text-anchor="end">${esc(dayKey(t1) === "Today" ? "Today" : shortDate(t1))}</text>` : ""}
-    </svg>
-  </figure>
-  <p class="readout" id="readout"></p>`;
-}
-function readoutIdle() {
-  const eq = DATA.account.equity, n = eq.length - 1;
-  return n > 0 ? `${n} closed trade${n === 1 ? "" : "s"} since ${esc(shortDate(eq[0].t || eq[1].t))}. Drag to inspect.` : "";
-}
-function bindChart() {
-  const svg = $("#eq"), ro = $("#readout");
-  if (!svg || !ro) return;
-  ro.innerHTML = readoutIdle();
-  const eq = DATA.account.equity, start = DATA.account.start;
-  const vb = svg.viewBox.baseVal, W = vb.width, L = 4, R = 10, H = vb.height, T = 22, B = 26;
-  const vs = eq.map(p => p.v), lo0 = Math.min(start, ...vs), hi0 = Math.max(start, ...vs);
-  const pad = (hi0 - lo0) * .14 || Math.max(1, start * .002), lo = lo0 - pad, hi = hi0 + pad;
-  const x = i => L + i * (W - L - R) / (eq.length - 1), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
-  const rule = svg.querySelector(".scrub"), dot = svg.querySelector(".sdot");
-  const show = e => {
-    const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) * W / r.width;
-    const i = Math.max(0, Math.min(eq.length - 1, Math.round((px - L) / ((W - L - R) / (eq.length - 1)))));
-    const p = eq[i], cx = x(i).toFixed(1);
-    rule.setAttribute("x1", cx); rule.setAttribute("x2", cx); rule.style.opacity = 1;
-    dot.setAttribute("cx", cx); dot.setAttribute("cy", y(p.v).toFixed(1)); dot.style.opacity = 1;
-    const d = p.v - start;
-    ro.innerHTML = i === 0 ? `<b>${money(p.v)}</b> at the start` :
-      `<b>${money(p.v)}</b> <span class="${signCls(d)}">${money(d, true)}</span> vs start, after trade ${i}${p.t ? ", " + esc(shortDate(p.t)) + " " + esc(timeOf(p.t)) : ""}`;
-  };
-  const hide = () => { rule.style.opacity = 0; dot.style.opacity = 0; ro.innerHTML = readoutIdle(); };
-  svg.addEventListener("pointerdown", show);
-  svg.addEventListener("pointermove", e => { if (e.pointerType === "mouse" || e.buttons || e.pressure) show(e); });
-  ["pointerup", "pointerleave", "pointercancel"].forEach(ev => svg.addEventListener(ev, hide));
-}
 
-/* ---------- home ---------- */
-function todayChange() {
-  const today = deskDay(new Date());
-  return DATA.feed.filter(f => (f.kind === "win" || f.kind === "loss") && f.bot !== "MEME" && f.amount != null && deskDay(f.t) === today)
-    .reduce((a, f) => a + f.amount, 0);
+/* ---------- invest helpers ---------- */
+const INV = () => (DATA && DATA.invest) || {leads: [], deepdives: [], scorecard: [], queue: [], watchlist: {groups: []}};
+const BACK_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>';
+const OUT_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4"/></svg>';
+function pct(v) {
+  if (v == null || isNaN(v)) return "—";
+  const r = Math.round(Number(v) * 10) / 10;
+  return (r > 0 ? "+" : r < 0 ? MINUS : "") + Math.abs(r).toFixed(1) + "%";
 }
-function switchOn() {
-  const s = SWITCH || (DATA && DATA.switch);
-  return !s || String(s.entries || "on").toLowerCase() !== "off";
+const pctCls = v => v == null ? "flat" : (Math.round(v * 10) / 10 > 0 ? "up" : Math.round(v * 10) / 10 < 0 ? "down" : "flat");
+const price = v => v == null ? "—" : "$" + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const dateShort = d => d ? dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK_TZ, month: "short", day: "numeric"}) : "";
+const dateLong = d => d ? dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK_TZ, month: "short", day: "numeric", year: "numeric"}) : "";
+const VERDICT = {watch: ["Watch", "Keep an eye on it."], study: ["Study", "Read more before deciding."], pass: ["Pass", "Not worth more time now."]};
+const verdictTag = v => `<span class="vd ${v ? "vd-" + esc(v) : "vd-none"}">${v ? VERDICT[v][0] : "No verdict yet"}</span>`;
+// inline markdown for note text: escape first, then bold, code and UNVERIFIED marks. No links are ever made from note text.
+const md = s => esc(plain(s)).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")
+  .replace(/\bUNVERIFIED\b/g, '<span class="unv">Unverified</span>');
+// lead source links: public reading sources only (X posts and government filing sites), never anything else
+const SAFE_HOSTS = /^(?:(?:www\.)?(?:x|twitter)\.com|(?:[\w-]+\.)*(?:sec|house|senate)\.gov|fred\.stlouisfed\.org)$/i;
+function safeUrl(u) {
+  try { const x = new URL(u); return x.protocol === "https:" && SAFE_HOSTS.test(x.hostname) ? x.href : null; } catch (e) { return null; }
 }
-function switchCopy() {
-  const on = switchOn();
-  let p = on ? "Turn off to pause new entries. Open trades keep their exits." : "No new entries. Open trades still close on their rules.";
-  if (SWITCH_STATE === "failed") p += " Couldn't check the latest state.";
-  return {on, t: on ? "New trades allowed" : "New trades paused", p};
+function nextScan() {
+  const now = new Date(), wd = d => dayNoon(d).getUTCDay();
+  const today = deskDay(now), hour = +now.toLocaleString("en-US", {timeZone: DESK_TZ, hour: "numeric", hour12: false});
+  if (wd(today) >= 1 && wd(today) <= 5 && hour < 11) return "this morning";
+  let d = shiftDay(today, 1);
+  while (wd(d) === 0 || wd(d) === 6) d = shiftDay(d, 1);
+  return d === shiftDay(today, 1) ? "tomorrow morning" : dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK_TZ, weekday: "long"}) + " morning";
 }
-function switchPanel() {
-  const c = switchCopy();
-  return `<div class="control ${c.on ? "" : "off"}" id="ctl">
-    <div class="txt"><b id="ctl-t">${c.t}</b><p id="ctl-p">${esc(c.p)}</p></div>
-    <button class="toggle ${c.on ? "on" : ""}" id="sw" role="switch" aria-checked="${c.on}" aria-label="Allow new trades"></button></div>`;
-}
-function updateSwitch() {
-  const ctl = $("#ctl"); if (!ctl) return;
-  const c = switchCopy(), was = ctl.classList.contains("off") ? false : true;
-  ctl.classList.toggle("off", !c.on);
-  $("#sw").classList.toggle("on", c.on); $("#sw").setAttribute("aria-checked", c.on);
-  $("#ctl-t").textContent = c.t; $("#ctl-p").textContent = c.p;
-  if (was !== c.on && moving()) track(G.fromTo("#ctl .txt", {autoAlpha: .25, x: c.on ? -6 : 6}, {autoAlpha: 1, x: 0, duration: .35, ease: "power2.out"}));
-}
-function home() {
-  const a = DATA.account, live = a.mode === "LIVE", t = todayChange(), last = a.last_day;
-  const diff = a.balance - a.start, s = DATA.streak || {};
-  const running = DATA.bots.filter(b => b.status === "running" && b.kind !== "research");
-  const streakTxt = !s.type ? "No closed trades yet" : s.type === "win" ? `${s.n} win${s.n > 1 ? "s" : ""} in a row` : `${s.n} loss${s.n > 1 ? "es" : ""} in a row`;
-  const wr = a.total_trades ? Math.round(100 * a.wins / a.total_trades) : 0;
-  const lastIsToday = last && last.date === deskDay(new Date());
-  const lastTxt = last && !lastIsToday ? `Last trading day, ${esc(dayLabel(last.date, {weekday: "short"}))}: <span class="${signCls(last.change)}">${money(last.change, true)}</span>${last.trades ? ` over ${last.trades} trade${last.trades === 1 ? "" : "s"}` : ""}.` : "";
-  const latest = DATA.feed.slice(0, 4);
-  return `
-  <section class="acct" aria-label="Account">
-    <div class="acct-head"><span class="badge ${live ? "live" : "paper"}">${live ? "Real money" : "Paper"}</span><span>${live ? "Live account" : "Demo account"}</span></div>
-    <span class="sr">Balance ${money(a.balance)}</span>
-    <div class="bal" id="bal" aria-hidden="true">${balHTML(a.balance)}</div>
-    <div class="figs">
-      <div class="fig"><span>Today</span><b id="today" class="${signCls(t)}">${money(t, true)}</b></div>
-      <div class="fig"><span>Since start</span><b id="since" class="${signCls(diff)}">${money(diff, true)}</b></div>
-    </div>
-    ${lastTxt ? `<p class="lastday">${lastTxt}</p>` : ""}
-    ${chart(a.equity, a.start)}
-  </section>
-  <div class="home-rest">
-    ${switchPanel()}
-    <h2 class="sec">Desk</h2>
-    <ul class="ledger">
-      <li><span class="k">Watching the market</span><span class="v">${running.length} bot${running.length === 1 ? "" : "s"}<small>${esc(running.map(b => plain(b.name)).join(", ") || "None running")}</small></span></li>
-      <li><span class="k">Open trades</span><span class="v">${a.open}</span></li>
-      <li><span class="k">Streak</span><span class="v">${streakTxt}</span></li>
-      <li><span class="k"><span class="term" data-t="win rate">Win rate</span></span><span class="v">${a.total_trades ? wr + "%" : "No trades yet"}${a.total_trades ? `<small>${a.wins} of ${a.total_trades} trades</small>` : ""}</span></li>
-      <li><span class="k">Ideas tested</span><span class="v">${DATA.research.tests}<small>${DATA.research.passed} passed</small></span></li>
-    </ul>
-    ${labRow()}
-    <h2 class="sec">Latest <a href="#feed">See all</a></h2>
-    ${latest.length ? `<div class="rows">${latest.map(f => feedItem(f, true)).join("")}</div>` : emptyFeed("all")}
-  </div>`;
-}
-function homeEntrance() {
-  const a = DATA.account, bal = $("#bal"), today = $("#today"), t = todayChange();
-  if (!moving() || !bal) return;
-  const o = {v: a.start}, d = {v: 0}, since = $("#since"), diff = a.balance - a.start;
-  bal.innerHTML = balHTML(o.v); if (today) today.textContent = money(0, true); if (since) since.textContent = money(0, true);
-  const tl = G.timeline({defaults: {ease: "power3.out"}, onComplete: () => { bal.innerHTML = balHTML(a.balance); if (today) today.textContent = money(t, true); if (since) since.textContent = money(diff, true); }});
-  tl.from(".acct-head", {autoAlpha: 0, y: 6, duration: .35})
-    .from(".bal", {autoAlpha: 0, y: 12, duration: .5}, "<.05")
-    .to(o, {v: a.balance, duration: 1.15, onUpdate: () => bal.innerHTML = balHTML(o.v)}, "<")
-    .from(".figs", {autoAlpha: 0, y: 6, duration: .4}, "<.15")
-    .to(d, {v: 1, duration: .95, onUpdate: () => { if (today) today.textContent = money(t * d.v, true); if (since) since.textContent = money(diff * d.v, true); }}, "<");
-  if ($("#rvr")) tl.fromTo("#rvr", {scaleX: 0}, {scaleX: 1, duration: 1.1, ease: "power2.inOut", transformOrigin: "0% 50%"}, "<.05");
-  tl.from(".home-rest", {autoAlpha: 0, y: 10, duration: .5, clearProps: "transform,opacity,visibility"}, "-=.7");
-  track(tl);
-}
+const notAdvice = `<p class="foot">Research notes, not advice. You make every money decision.</p>`;
 
-/* ---------- feed ---------- */
-function botOf(id) { return DATA.bots.find(b => b.id === id); }
-function feedItem(f, withDay) {
-  const kind = f.kind === "research" && f.verdict === "pass" ? "promote" : f.kind;
-  const amt = f.amount != null && f.kind !== "recap" ? `<div class="amt ${signCls(f.amount)}">${money(f.amount, true)}</div>` : "";
-  const meta = withDay ? (f.dateonly ? dayKey(f.t) : `${dayKey(f.t)}, ${timeOf(f.t)}`) : (f.dateonly ? "" : timeOf(f.t));
-  return `<div class="row k-${esc(f.kind)}">${glyph(kind)}
-    <div class="body"><div class="ttl">${esc(plain(f.title))}</div>
-    ${f.text ? `<div class="txt">${termify(esc(plain(f.text)))}</div>` : ""}
-    ${f.detail ? `<div class="more">${termify(esc(plain(f.detail)))}</div>` : ""}
-    ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}</div>${amt}</div>`;
+/* ---------- Today: daily leads ---------- */
+const DISP = {queue: "Queued for a note", covered: "Already has a note", ignore: "Noted, no action", other: ""};
+function leadItem(it) {
+  const url = safeUrl(it.url);
+  const meta = [it.source ? esc(plain(it.source)) : "", it.post_date ? "posted " + esc(dateShort(it.post_date)) : "",
+    it.lag !== null && it.lag !== undefined && it.lag !== "" ? (String(it.lag) === "0" ? "same day" : esc(it.lag) + (/^\d+$/.test(String(it.lag)) ? (it.lag === "1" ? " day late" : " days late") : "")) : ""].filter(Boolean);
+  const disp = it.disp_key ? DISP[it.disp_key] || plain(it.disposition) : (it.disposition ? plain(it.disposition) : "");
+  return `<article class="lead ent">
+    <div class="lead-top"><span class="tk">${esc(plain(it.topic))}</span>${disp ? `<span class="disp d-${esc(it.disp_key || "other")}">${esc(disp)}</span>` : ""}</div>
+    ${it.what ? `<p class="lead-what">${md(it.what)}</p>` : ""}
+    ${it.why ? `<p class="lead-why">${md(it.why)}</p>` : ""}
+    ${it.verify ? `<p class="lead-check"><span>Check</span>${md(it.verify)}</p>` : ""}
+    ${(it.notes || []).map(n => `<p class="lead-note">${md(n)}</p>`).join("")}
+    <div class="lead-meta"><span>${meta.join(" · ")}</span>${url ? `<a class="src" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open post${OUT_ICO}</a>` : ""}</div>
+  </article>`;
 }
-const GROUPS = {all: () => true, trades: f => ["win", "loss", "open", "recap", "halt"].includes(f.kind) && f.bot !== "MEME", research: f => ["research", "promote", "retire"].includes(f.kind), meme: f => f.bot === "MEME"};
-function emptyFeed(k) {
-  return k === "meme" ? `<div class="empty"><b>No memecoin trades yet.</b>The memecoin lab posts here once it starts paper trading.</div>`
-    : `<div class="empty"><b>Nothing here yet.</b>New activity shows up here about 10 minutes after it happens.</div>`;
-}
-function feedList() {
-  const items = DATA.feed.filter(GROUPS[FILTER]);
-  if (!items.length) return emptyFeed(FILTER);
-  let out = "", last = "", open = false;
-  for (const f of items) {
-    const d = dayKey(f.t);
-    if (d !== last) { if (open) out += "</div>"; out += `<h3 class="day">${esc(d)}</h3><div class="rows">`; open = true; last = d; }
-    out += feedItem(f, false);
+function today() {
+  const I = INV(), days = I.leads || [], latest = days[0];
+  const fullDate = dayNoon(deskDay(new Date())).toLocaleDateString("en-US", {timeZone: DESK_TZ, weekday: "long", month: "long", day: "numeric"});
+  let body;
+  if (!days.length) {
+    body = `<div class="empty ent"><b>No leads yet.</b>The scan reads the daily sources each weekday morning. Next scan: ${esc(nextScan())}.</div>`;
+  } else {
+    body = days.map((d, i) => {
+      const n = d.n_items || d.items.length;
+      return `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${n} lead${n === 1 ? "" : "s"}</span></h2>
+        ${d.scanned && i === 0 ? `<p class="scanned ent">Scanned ${esc(plain(d.scanned))}</p>` : ""}
+        <div class="leads">${d.items.length ? d.items.map(leadItem).join("") : `<p class="quiet">Nothing worth noting.</p>`}</div>`;
+    }).join("");
   }
-  return out + (open ? "</div>" : "");
+  const sub = `${esc(fullDate)}. Leads tell us where to look, never what to own.`;
+  const dd = (I.deepdives || [])[0], sc = I.scorecard || [], ahead = sc.filter(r => r.excess != null && r.excess > 0).length;
+  return `<h1 class="page-title ent">Today</h1><p class="page-sub ent">${sub}</p>${body}
+    <h2 class="sec ent">On the desk</h2>
+    <ul class="ledger links ent">
+      <li><a href="${dd ? "#dd/" + encodeURIComponent(dd.id) : "#deepdives"}"><span class="k">Latest note</span><span class="v">${dd ? `${esc(dd.ticker)} ${verdictTag(dd.verdict)}` : "None yet"}</span>${CHEV}</a></li>
+      <li><a href="#deepdives"><span class="k">Waiting for a note</span><span class="v num">${(I.queue || []).length}</span>${CHEV}</a></li>
+      <li><a href="#scorecard"><span class="k">Picks vs SPY</span><span class="v">${sc.length ? `<span class="num">${ahead} of ${sc.length}</span> ahead` : "None yet"}</span>${CHEV}</a></li>
+    </ul>${notAdvice}`;
 }
-function feed() {
-  const opts = [["all", "Everything"], ["trades", "Trades"], ["research", "Experiments"], ["meme", "Memecoins"]];
-  return `<h1 class="page-title">Feed</h1><p class="page-sub">Everything the bots did, newest first.</p>
-  <div class="seg" role="group" aria-label="Filter the feed"><span class="thumb" aria-hidden="true"></span>${opts.map(([k, l]) => `<button type="button" data-f="${k}" aria-pressed="${FILTER === k}">${l}</button>`).join("")}</div>
-  <div id="feedlist">${feedList()}</div>`;
+
+/* ---------- Deep-dives: list + reader ---------- */
+function ddRow(d) {
+  return `<a class="ddrow ent" href="#dd/${encodeURIComponent(d.id)}">
+    <span class="dd-main"><span class="dd-tk">${esc(d.ticker)}</span><span class="dd-co">${esc(plain(d.company || d.title || ""))}</span>
+    <span class="dd-meta">${esc(dateLong(d.date))}${d.status && d.status !== "final" ? " · " + esc(d.status) : ""}</span></span>
+    ${verdictTag(d.verdict)}${CHEV}</a>`;
+}
+function deepdives() {
+  const I = INV(), list = I.deepdives || [], q = I.queue || [];
+  return `<h1 class="page-title ent">Deep-dives</h1><p class="page-sub ent">Written research notes. Each one ends in watch, study or pass.</p>
+    ${list.length ? `<div class="ddlist">${list.map(ddRow).join("")}</div>`
+      : `<div class="empty ent"><b>No notes yet.</b>The weekly run turns 1 to 3 of the week's leads into full notes, with an upside case, a bear case and a verdict.</div>`}
+    <h2 class="sec ent">Waiting for a note</h2>
+    ${q.length ? `<ul class="ledger queue ent">${q.map(x => `<li><span class="k"><b>${esc(x.ticker)}</b>${x.source ? " · " + esc(plain(x.source)) : ""}${x.note ? `<small>${esc(plain(x.note))}</small>` : ""}</span><span class="v">${x.flagged ? "Flagged " + esc(dateShort(x.flagged)) : ""}</span></li>`).join("")}</ul>`
+      : `<p class="quiet ent">The queue is empty.</p>`}${notAdvice}`;
+}
+function reader(id) {
+  const d = (INV().deepdives || []).find(x => x.id === id);
+  const back = `<a class="back" href="#deepdives">${BACK_ICO}Deep-dives</a>`;
+  if (!d) return `${back}<div class="empty"><b>This note isn't here.</b>It may have been renamed. Pick it from the list.</div>`;
+  const vd = d.verdict ? VERDICT[d.verdict] : null;
+  const block = b => b.k === "li" ? `<li>${md(b.t)}</li>` : b.k === "h" ? `<h4>${md(b.t)}</h4>` : b.k === "more" ? `<p class="trim">${esc(b.t)}</p>` : `<p>${md(b.t)}</p>`;
+  const secHTML = s => {
+    let out = "", inList = false;
+    for (const b of s.blocks) {
+      if (b.k === "li" && !inList) { out += "<ul>"; inList = true; }
+      if (b.k !== "li" && inList) { out += "</ul>"; inList = false; }
+      out += block(b);
+    }
+    return out + (inList ? "</ul>" : "");
+  };
+  return `${back}
+  <article class="note">
+    <header class="note-head ent"><h1>${esc(d.ticker)}</h1><p class="note-co">${esc(plain(d.company || ""))}</p>
+      <p class="note-meta">${esc(dateLong(d.date))}${d.status ? " · " + esc(d.status[0].toUpperCase() + d.status.slice(1)) : ""}</p></header>
+    <section class="verdict ent" aria-label="Verdict"><span class="lbl">Verdict</span>
+      <div class="v-word">${vd ? vd[0] : "No verdict yet"}</div><p>${d.verdict_line ? md(d.verdict_line) : vd ? esc(vd[1]) : "The note is still being written."}</p></section>
+    <div class="cases ent">
+      <section class="case"><h2>Upside case</h2><p>${d.upside ? md(d.upside) : "Not written yet."}</p></section>
+      <section class="case"><h2>Bear case</h2><p>${d.bear ? md(d.bear) : "Not written yet."}</p></section>
+    </div>
+    ${d.sections.filter(s => s.blocks.length).map(s => `<section class="nsec"><h3><span class="num">${s.n != null ? s.n : ""}</span>${esc(plain(s.title))}</h3>${secHTML(s)}</section>`).join("")}
+  </article>${notAdvice}`;
+}
+
+/* ---------- Scorecard: each flagged pick vs SPY since its flag date ---------- */
+function scoreChart(rows) {
+  const rs = rows.filter(r => r.excess != null);
+  if (!rs.length) return "";
+  const W = Math.round(chartWidth()) - 8, RH = 34, T = 8, H = T + rs.length * RH + 22, LBL = 64, VAL = 64;
+  const m = Math.max(1, ...rs.map(r => Math.abs(r.excess))), plotW = W - LBL - VAL, x0 = LBL + plotW / 2, sc = (plotW / 2) / m;
+  const bars = rs.map((r, i) => {
+    const y = T + i * RH, w = Math.max(2, Math.abs(r.excess) * sc), x = r.excess >= 0 ? x0 : x0 - w, cls = pctCls(r.excess);
+    return `<g class="sbar ${cls}" data-i="${i}" tabindex="0" role="button" aria-label="${esc(r.ticker)}: ${esc(pct(r.excess))} vs SPY">
+      <rect class="hit" x="0" y="${y}" width="${W}" height="${RH}"/>
+      <text class="tk" x="0" y="${y + RH / 2 + 5}">${esc(r.ticker)}</text>
+      <rect class="bar" x="${x.toFixed(1)}" y="${y + 9}" width="${w.toFixed(1)}" height="${RH - 18}" rx="4"/>
+      <text class="val" x="${W}" y="${y + RH / 2 + 5}" text-anchor="end">${esc(pct(r.excess))}</text></g>`;
+  }).join("");
+  return `<figure class="schart ent"><svg id="sc" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Each pick's return minus SPY's return since its flag date. The table below has every number.">
+    <line class="zero" x1="${x0}" x2="${x0}" y1="${T - 4}" y2="${T + rs.length * RH + 4}"/>
+    <text class="axl" x="${x0}" y="${H - 4}" text-anchor="middle">Even with SPY</text>${bars}</svg>
+    <p class="readout" id="sread">Bar = pick return minus SPY return since the flag date. Tap a bar.</p></figure>`;
+}
+function bindScore() {
+  const svg = $("#sc"), ro = $("#sread"); if (!svg || !ro) return;
+  const rs = (INV().scorecard || []).filter(r => r.excess != null), idle = ro.innerHTML;
+  const show = g => {
+    const r = rs[+g.dataset.i]; if (!r) return;
+    svg.querySelectorAll(".sbar").forEach(x => x.classList.toggle("dim", x !== g));
+    ro.innerHTML = `<b>${esc(r.ticker)}</b> <span class="${pctCls(r.ret)}">${pct(r.ret)}</span>, SPY <span class="${pctCls(r.spy_ret)}">${pct(r.spy_ret)}</span> since ${esc(dateShort(r.flagged))}. <span class="${pctCls(r.excess)}">${pct(r.excess)}</span> vs SPY.`;
+  };
+  const hide = () => { svg.querySelectorAll(".sbar").forEach(x => x.classList.remove("dim")); ro.innerHTML = idle; };
+  svg.querySelectorAll(".sbar").forEach(g => {
+    g.addEventListener("pointerenter", () => show(g)); g.addEventListener("click", () => show(g));
+    g.addEventListener("focus", () => show(g)); g.addEventListener("blur", hide);
+  });
+  svg.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") hide(); });
+  if (moving()) track(G.fromTo(svg.querySelectorAll(".bar"), {autoAlpha: 0, scale: .97, transformOrigin: "50% 50%"},
+    {autoAlpha: 1, scale: 1, duration: .35, stagger: .04, delay: .1, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+}
+function scorecard() {
+  const rows = INV().scorecard || [];
+  const head = `<h1 class="page-title ent">Scorecard</h1><p class="page-sub ent">Every flagged pick against SPY since the day it was flagged. Wins and losses alike.</p>`;
+  if (!rows.length) return `${head}<div class="empty ent"><b>No picks scored yet.</b>A pick lands here the day a note flags it, priced against SPY from that day. The honest baseline is buying SPY and doing nothing.</div>${notAdvice}`;
+  const ex = rows.filter(r => r.excess != null), ahead = ex.filter(r => r.excess > 0).length;
+  const avg = ex.length ? ex.reduce((a, r) => a + r.excess, 0) / ex.length : null;
+  const dds = new Set((INV().deepdives || []).map(d => d.id));
+  const asOf = rows.map(r => r.current_date).filter(Boolean).sort().pop();
+  return `${head}
+    <ul class="ledger ent">
+      <li><span class="k">Picks scored</span><span class="v num">${rows.length}</span></li>
+      <li><span class="k">Ahead of SPY</span><span class="v"><span class="num">${ahead} of ${ex.length}</span></span></li>
+      <li><span class="k">Average vs SPY</span><span class="v num ${pctCls(avg)}">${pct(avg)}</span></li>
+    </ul>
+    ${scoreChart(rows)}
+    <div class="stable-wrap ent"><table class="stable">
+      <caption class="sr">Each pick vs SPY since its flag date</caption>
+      <thead><tr><th scope="col">Ticker</th><th scope="col" class="r">Return</th><th scope="col" class="r">SPY</th><th scope="col" class="r">vs SPY</th></tr></thead>
+      <tbody>${rows.map(r => {
+        const link = r.dd && dds.has(r.dd);
+        return `<tr${link ? ` class="go" data-dd="${esc(r.dd)}"` : ""}>
+          <th scope="row">${link ? `<a href="#dd/${encodeURIComponent(r.dd)}">${esc(r.ticker)}</a>` : esc(r.ticker)}<small>${esc(dateShort(r.flagged))}${r.verdict ? " · " + VERDICT[r.verdict][0] : ""}</small></th>
+          <td class="r num"><span class="${pctCls(r.ret)}">${pct(r.ret)}</span><small>${price(r.flag_price)} → ${price(r.current_price)}</small></td>
+          <td class="r num"><span class="${pctCls(r.spy_ret)}">${pct(r.spy_ret)}</span></td>
+          <td class="r num"><b class="${pctCls(r.excess)}">${pct(r.excess)}</b></td></tr>`;
+      }).join("")}</tbody></table></div>
+    <p class="quiet ent">${asOf ? `Prices as of ${esc(dateLong(asOf))}. ` : ""}Returns are price only, from the flag-day close.</p>${notAdvice}`;
+}
+
+/* ---------- Watchlist: sources to read (not a feed, not signals) ---------- */
+function wlList() {
+  const W = INV().watchlist || {groups: []};
+  const groups = W.groups.map(g => ({g, acc: g.accounts.filter(a => WL_FILTER === "all" || a.core)})).filter(x => x.acc.length);
+  if (!groups.length) return `<div class="empty"><b>No sources listed.</b>The watchlist file is empty.</div>`;
+  return groups.map(({g, acc}) => {
+    const m = String(g.title || g.id).match(/^([^(]+)(?:\((.*)\))?/) || [];
+    return `<section class="wgroup"><h2 class="day">${esc(plain((m[1] || g.id).trim()))}<span class="num">${acc.length}</span></h2>
+      ${m[2] ? `<p class="wnote">${esc(plain(m[2]).replace(/^./, c => c.toUpperCase()))}.</p>` : ""}
+      <ul class="wl">${acc.map(a => `<li><a href="https://x.com/${encodeURIComponent(a.handle)}" target="_blank" rel="noopener noreferrer">
+        <span class="w-main"><span class="w-name">${esc(plain(a.name || a.handle))}${a.core ? `<span class="core">Daily</span>` : ""}</span>
+        <span class="w-h">@${esc(a.handle)}</span>${a.why ? `<span class="w-why">${esc(plain(a.why))}</span>` : ""}</span>${OUT_ICO}</a></li>`).join("")}</ul></section>`;
+  }).join("");
+}
+function watchlist() {
+  const W = INV().watchlist || {groups: []}, n = W.n_accounts || 0, core = W.n_core || 0;
+  return `<h1 class="page-title ent">Watchlist</h1>
+    <p class="page-sub ent">${n} public accounts to read${W.verified_on ? `, checked ${esc(dateShort(W.verified_on))}` : ""}. <b>Daily</b> marks the ${core} read every weekday morning. Leads, not signals.</p>
+    <div class="seg ent" role="group" aria-label="Show"><span class="thumb" aria-hidden="true"></span>
+      <button type="button" data-f="all" aria-pressed="${WL_FILTER === "all"}">All ${n}</button><button type="button" data-f="core" aria-pressed="${WL_FILTER === "core"}">Daily scan ${core}</button></div>
+    <div id="wlist">${wlList()}</div>`;
 }
 function placeThumb(animate) {
   const seg = $(".seg"); if (!seg) return;
-  const btn = seg.querySelector(`[data-f="${FILTER}"]`), th = seg.querySelector(".thumb");
+  const btn = seg.querySelector(`[data-f="${WL_FILTER}"]`), th = seg.querySelector(".thumb");
   th.style.width = btn.offsetWidth + "px";
-  if (animate && moving()) G.to(th, {x: btn.offsetLeft, duration: .34, ease: "power3.out"});
+  if (animate && moving()) track(G.to(th, {x: btn.offsetLeft, duration: .34, ease: "power3.out"}));
   else if (G) G.set(th, {x: btn.offsetLeft}); else th.style.transform = `translateX(${btn.offsetLeft}px)`;
 }
-function bindFeed() {
+function bindWatch() {
   placeThumb(false);
   $$("[data-f]").forEach(b => b.onclick = () => {
-    if (FILTER === b.dataset.f) return;
-    FILTER = b.dataset.f;
-    $$("[data-f]").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === FILTER));
+    if (WL_FILTER === b.dataset.f) return;
+    WL_FILTER = b.dataset.f;
+    $$("[data-f]").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === WL_FILTER));
     placeThumb(true);
-    const list = $("#feedlist");
-    if (!moving()) { list.innerHTML = feedList(); return; }
+    const list = $("#wlist");
+    if (!moving()) { list.innerHTML = wlList(); return; }
     G.killTweensOf(list);
     track(G.to(list, {autoAlpha: 0, duration: .1, ease: "power1.in", onComplete: () => {
-      list.innerHTML = feedList();
-      track(G.to(list, {autoAlpha: 1, duration: .22, ease: "power2.out", clearProps: "opacity,visibility"}));
+      list.innerHTML = wlList();
+      track(G.fromTo(list, {autoAlpha: 0, scale: .97, transformOrigin: "50% 0%"}, {autoAlpha: 1, scale: 1, duration: .24, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
     }}));
   });
 }
+window.addEventListener("resize", () => { if (CUR_TAB === "watchlist") placeThumb(false); });
 
-/* ---------- lab (subview of Home: batch screens, badges, shelf, arena) ---------- */
+/* ---------- ticker chips: link to the newest deep-dive, else the scorecard, else just a label ---------- */
+const ddFor = t => (INV().deepdives || []).find(d => d.ticker === t) || null;   // list is newest first
+function tickerChip(t) {
+  const d = ddFor(t), onCard = !d && (INV().scorecard || []).some(r => r.ticker === t);
+  if (d) return `<a class="chip" href="#dd/${encodeURIComponent(d.id)}" aria-label="${esc(t)}: open the deep-dive">${esc(t)}</a>`;
+  if (onCard) return `<a class="chip" href="#scorecard" aria-label="${esc(t)}: open the scorecard">${esc(t)}</a>`;
+  return `<span class="chip plain">${esc(t)}</span>`;
+}
+const NEWS = () => (DATA && DATA.news) || {days: []};
+const PAPER = () => (DATA && DATA.paper) || {positions: [], equity: [], orders: []};
+
+/* ---------- News: daily briefing, newest day and newest section first ---------- */
+const BLOCKED_HOSTS = /(?:^|\.)(?:alpaca\.markets|robinhood\.com|interactivebrokers\.com|ibkr\.com|schwab\.com|fidelity\.com|etrade\.com|webull\.com|tradestation\.com|forex\.com)$/i;
+function newsUrl(u) {
+  try { const x = new URL(u); return (x.protocol === "https:" || x.protocol === "http:") && !BLOCKED_HOSTS.test(x.hostname) ? x.href : null; } catch (e) { return null; }
+}
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } };
+function newsItem(it) {
+  const url = newsUrl(it.url), src = it.source ? plain(it.source) : url ? hostOf(url) : "";
+  const head = url ? `<a class="nh" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(plain(it.headline))}<span class="sr"> (opens in a new tab)</span></a>`
+    : `<span class="nh">${esc(plain(it.headline))}</span>`;
+  return `<article class="news ent"><h3>${head}</h3>
+    ${it.why ? `<p class="news-why">${md(it.why)}</p>` : ""}
+    ${src || (it.tickers || []).length ? `<div class="news-meta">${src ? `<span class="news-src">${esc(src)}</span>` : "<span></span>"}
+      ${(it.tickers || []).length ? `<span class="chips">${it.tickers.map(tickerChip).join("")}</span>` : ""}</div>` : ""}
+  </article>`;
+}
+function news() {
+  const days = NEWS().days || [];
+  const head = `<h1 class="page-title ent">News</h1><p class="page-sub ent">Financial, political and world news, briefed weekdays around 7 AM and noon Pacific.</p>`;
+  if (!days.length) return `${head}<div class="empty ent"><b>No briefing yet.</b>The first one lands on a weekday morning.</div>${notAdvice}`;
+  return head + days.map(d => `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${d.n_items} item${d.n_items === 1 ? "" : "s"}</span></h2>
+    ${d.sections.map(s => `${s.label ? `<p class="news-time ent">${esc(plain(s.label))}</p>` : ""}<div class="newslist">${s.items.map(newsItem).join("")}</div>`).join("")}`).join("") + notAdvice;
+}
+
+/* ---------- Portfolio: read-only paper book (equity vs SPY, positions, order log) ---------- */
+const qtyFmt = q => q == null ? "" : Number(q).toLocaleString("en-US", {maximumFractionDigits: 4});
+const PAPER_BADGE = `<span class="paper-badge">Paper</span>`;
+function eqSeries() {
+  const eq = PAPER().equity || [];
+  if (eq.length < 2 || !eq[0].b) return null;
+  const b0 = eq[0].b, s0i = eq.findIndex(p => p.s), s0 = s0i >= 0 ? eq[s0i].s : null;
+  return eq.map(p => ({d: p.d, eq: p.b, b: (p.b / b0 - 1) * 100, s: s0 && p.s ? (p.s / s0 - 1) * 100 : null}));
+}
+function eqChart(pts) {
+  if (!pts) return `<div class="chart-empty ent">The equity line starts after the first two daily exports.</div>`;
+  const hasS = pts.some(p => p.s != null);
+  const W = Math.round(chartWidth()) - 8, H = 180, T = 10, B = 22, R = 44;
+  const vals = pts.flatMap(p => p.s != null ? [p.b, p.s] : [p.b]);
+  let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+  const pad = (hi - lo) * .12 || 1; lo -= pad; hi += pad;
+  const pw = W - R, x = i => i * pw / (pts.length - 1), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const path = k => { let d = "", pen = false; pts.forEach((p, i) => { if (p[k] == null) { pen = false; return; } d += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(p[k]).toFixed(1)}`; pen = true; }); return d; };
+  const step = (hi - lo) / 3, ticks = [0];
+  [-1, 1].forEach(sg => { const t = sg * Math.max(Math.abs(lo), Math.abs(hi)) * .7; if (Math.abs(t) > step * .6 && t > lo && t < hi) ticks.push(Math.round(t * 10) / 10); });
+  const last = pts[pts.length - 1];
+  return `<figure class="echart ent">
+    <div class="legend" aria-hidden="true"><span><i class="lg book"></i>Paper book <b class="num">${pct(last.b)}</b></span>${hasS ? `<span><i class="lg spy"></i>SPY <b class="num">${last.s != null ? pct(last.s) : "—"}</b></span>` : ""}</div>
+    <svg id="eqc" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Paper book ${esc(pct(last.b))}${hasS && last.s != null ? `, SPY ${esc(pct(last.s))}` : ""} since ${esc(dateLong(pts[0].d))}. The figures are in the ledger above.">
+      ${ticks.map(t => `<line class="${t === 0 ? "zero" : "grid"}" x1="0" x2="${pw}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}"/><text class="axl" x="${W}" y="${(y(t) + 4).toFixed(1)}" text-anchor="end">${esc(pct(t))}</text>`).join("")}
+      <text class="axl" x="0" y="${H - 4}">${esc(dateShort(pts[0].d))}</text><text class="axl" x="${pw}" y="${H - 4}" text-anchor="end">${esc(dateShort(last.d))}</text>
+      ${hasS ? `<path class="ln spy" d="${path("s")}"/>` : ""}<path class="ln book" d="${path("b")}"/>
+      <line class="xh" id="eqx" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/>
+      <circle class="dot book" id="eqdb" r="4" cx="0" cy="0" visibility="hidden"/>${hasS ? `<circle class="dot spy" id="eqds" r="4" cx="0" cy="0" visibility="hidden"/>` : ""}
+      <rect class="hit" id="eqh" x="0" y="0" width="${pw}" height="${H}"/></svg>
+    <p class="readout" id="eqr">Change since ${esc(dateLong(pts[0].d))}${hasS ? "" : ". No SPY series in the export yet"}. Touch the chart for a day.</p></figure>`;
+}
+function bindPort() {
+  const svg = $("#eqc"), hit = $("#eqh"), ro = $("#eqr"), pts = eqSeries();
+  if (!svg || !hit || !pts) return;
+  const idle = ro.innerHTML, vb = svg.viewBox.baseVal, pw = +hit.getAttribute("width");
+  // dot positions use the same scale the paths were drawn with
+  const vals = pts.flatMap(p => p.s != null ? [p.b, p.s] : [p.b]);
+  let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals); const pad = (hi - lo) * .12 || 1; lo -= pad; hi += pad;
+  const T = 10, B = 22, H = vb.height, y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const show = ev => {
+    const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * vb.width / r.width;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round(px / pw * (pts.length - 1)))), p = pts[i], X = (i * pw / (pts.length - 1)).toFixed(1);
+    const xh = $("#eqx"), db = $("#eqdb"), ds = $("#eqds");
+    xh.setAttribute("x1", X); xh.setAttribute("x2", X); xh.setAttribute("visibility", "visible");
+    db.setAttribute("cx", X); db.setAttribute("cy", y(p.b).toFixed(1)); db.setAttribute("visibility", "visible");
+    if (ds) { if (p.s != null) { ds.setAttribute("cx", X); ds.setAttribute("cy", y(p.s).toFixed(1)); ds.setAttribute("visibility", "visible"); } else ds.setAttribute("visibility", "hidden"); }
+    ro.innerHTML = `<b>${esc(dateLong(p.d))}</b> Book <span class="num">${money(p.eq)}</span> (${pct(p.b)})${p.s != null ? `, SPY ${pct(p.s)}` : ""}`;
+  };
+  const hide = () => { ["#eqx", "#eqdb", "#eqds"].forEach(s => { const el = $(s); if (el) el.setAttribute("visibility", "hidden"); }); ro.innerHTML = idle; };
+  hit.addEventListener("pointermove", show); hit.addEventListener("pointerdown", show);
+  hit.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") hide(); });
+}
+function portfolio() {
+  const P = PAPER(), pos = P.positions || [], ord = P.orders || [], pts = eqSeries();
+  const head = `<h1 class="page-title ent">Portfolio ${PAPER_BADGE}</h1>
+    <p class="page-sub ent">A paper book that tests the desk's notes against SPY${P.haircut_bps != null ? `, after a ${esc(String(P.haircut_bps))} bp cost haircut` : ""}. No real money.</p>`;
+  if (!pos.length && !ord.length && !pts) return `${head}<div class="chart-empty ent">No paper positions yet. The book updates weekdays around 1:30 PM Pacific.</div>${notAdvice}`;
+  const last = pts ? pts[pts.length - 1] : null, upl = pos.reduce((a, p) => a + (p.pl || 0), 0), hasPl = pos.some(p => p.pl != null);
+  const vsSpy = last && last.s != null ? last.b - last.s : null;
+  const ledger = `<ul class="ledger ent">
+    <li><span class="k">Book value</span><span class="v num">${last ? money(last.eq) : "—"}</span></li>
+    <li><span class="k">Since ${pts ? esc(dateShort(pts[0].d)) : "start"}</span><span class="v num ${last ? pctCls(last.b) : ""}">${last ? pct(last.b) : "—"}</span></li>
+    <li><span class="k">vs SPY, same days</span><span class="v num ${vsSpy != null ? pctCls(vsSpy) : ""}">${vsSpy != null ? pct(vsSpy).replace("%", " pts") : "—"}</span></li>
+    <li><span class="k">Open positions</span><span class="v num">${pos.length}</span></li>
+    ${hasPl ? `<li><span class="k">Unrealized P&amp;L</span><span class="v num ${signCls(upl)}">${money(upl, true)}</span></li>` : ""}
+  </ul>`;
+  const posT = pos.length ? `<div class="stable-wrap ent"><table class="stable ptable">
+      <caption class="sr">Open paper positions</caption>
+      <thead><tr><th scope="col">Ticker</th><th scope="col" class="r">Value</th><th scope="col" class="r">P&amp;L</th></tr></thead>
+      <tbody>${pos.map(p => {
+        const d = ddFor(p.ticker);
+        const meta = [p.qty != null ? qtyFmt(p.qty) + " sh" : "", p.avg != null ? "avg " + price(p.avg) : ""].filter(Boolean).join(" · ");
+        return `<tr><th scope="row">${d ? `<a href="#dd/${encodeURIComponent(d.id)}">${esc(p.ticker)}</a>` : esc(p.ticker)}<small>${esc(meta)}</small></th>
+          <td class="r num">${p.value != null ? money(p.value) : "—"}<small>${p.last != null ? "last " + price(p.last) : ""}</small></td>
+          <td class="r num">${p.pl != null ? `<b class="${signCls(p.pl)}">${money(p.pl, true)}</b>` : "—"}<small>${p.plpc != null ? pct(p.plpc) : ""}</small></td></tr>`;
+      }).join("")}</tbody></table></div>` : `<p class="quiet ent">No open positions.</p>`;
+  const SIDE = {buy: "Buy", sell: "Sell"};
+  const ordL = ord.length ? `<ul class="ledger olog ent">${ord.map(o => {
+      const what = [o.side ? SIDE[o.side] : "", o.qty != null ? qtyFmt(o.qty) + " sh" : o.notional != null ? money(o.notional) : "", o.type || ""].filter(Boolean).join(" · ");
+      const st = o.status ? o.status[0].toUpperCase() + o.status.slice(1) : "";
+      return `<li><span class="k"><b>${esc(o.ticker)}</b> <span class="o-what">${esc(what)}</span>
+          <small>${o.t ? esc(o.t.length > 10 ? `${dayLabel(deskDay(o.t))}, ${timeOf(o.t)}` : dateLong(o.t)) : ""}${o.note ? " · " + esc(plain(o.note)) : ""}</small></span>
+        <span class="v num">${o.price != null ? price(o.price) : ""}<small class="o-st${o.status && o.status !== "filled" ? " muted" : ""}">${esc(st)}</small></span></li>`;
+    }).join("")}</ul>` : `<p class="quiet ent">No paper orders yet.</p>`;
+  return `${head}${ledger}
+    <h2 class="sec ent">Book vs SPY</h2>${eqChart(pts)}
+    ${pts && !P.equity_net ? `<p class="quiet ent">The export has no after-cost column, so this line is before the haircut.</p>` : ""}
+    <h2 class="sec ent">Positions</h2>${posT}
+    <h2 class="sec ent">Order log</h2>${ordL}
+    <p class="quiet ent">${P.as_of ? `Exported ${esc(P.as_of.length > 10 ? `${dateLong(deskDay(P.as_of))}, ${timeOf(P.as_of)}` : dateLong(P.as_of))}. ` : ""}Paper fills skip dividends, slippage and fees, so treat the gap to SPY as a rough read.</p>${notAdvice}`;
+}
+
+/* ---------- entrance: once per unlock, then action-driven motion only ---------- */
+function entrance() {
+  if (!moving()) return;
+  const els = $$("#view .ent").slice(0, 14);
+  if (els.length) track(G.fromTo(els, {autoAlpha: 0, scale: .97, transformOrigin: "50% 0%"},
+    {autoAlpha: 1, scale: 1, duration: .42, stagger: .045, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+}
+
+/* ---------- lab archive (reached from Settings, not a tab: batch screens, badges, shelf, arena) ---------- */
 const fmtN = n => (Number(n) || 0).toLocaleString("en-US");
 const runName = id => String(id || "").replace(/^BATCH_SCREEN_/, "Batch screen ").replace(/_/g, " ");
 const RUN_STATE = {finished: "Finished", running: "Running", stale: "No update for a while", idle: "Idle", locked: "Locked, not run yet"};
-function labRow() {
-  const L = DATA.lab; if (!L) return "";
-  const surv = L.runs.reduce((a, r) => a + (r.survivors || 0), 0), ar = L.arena;
-  const sub = `${fmtN(L.n_trials)} attempts so far, ${surv} survivor${surv === 1 ? "" : "s"}`;
-  const ar_t = ar ? `${plain(ar.name)}: ${ar.n_trades ? `${ar.n_trades} trade${ar.n_trades === 1 ? "" : "s"}, ${fmtR(ar.totalR)}` : "0 trades yet"}` : "";
-  return `<a class="labrow" href="#lab"><span class="lr-txt"><b>Lab</b><span>${esc(sub)}</span>${ar_t ? `<span>${esc(ar_t)}</span>` : ""}</span>${CHEV}</a>`;
-}
 function xpBar(r) {
   const p = r.total ? Math.min(1, r.done / r.total) : 0;
   return `<div class="xp" role="progressbar" aria-label="${esc(runName(r.id))} progress" aria-valuemin="0" aria-valuemax="${r.total}" aria-valuenow="${r.done}">
@@ -526,11 +653,11 @@ function arena(a) {
 }
 function lab() {
   const L = DATA.lab;
-  const back = `<a class="back" href="#home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Home</a>`;
+  const back = `<a class="back" href="#today">${BACK_ICO}Today</a>`;
   if (!L) return `${back}<h1 class="page-title">Lab</h1><div class="empty"><b>Nothing to show yet.</b>Lab numbers arrive with the next desk update.</div>`;
   const pg = L.progress || {}, recent = pg.recent || [];
   const freshTxt = pg.present ? (pg.stale ? "Live progress hasn't updated for a while" : pg.updated_at ? "Live progress updated " + ago(pg.updated_at) : "") : "";
-  return `${back}<h1 class="page-title">Lab</h1><p class="page-sub">Every idea the desk tried, and what is left standing. Most ideas fail. That is normal.</p>
+  return `${back}<h1 class="page-title">Lab</h1><p class="page-sub">Archive of the paused forex research lab. Every idea it tried, and what was left standing.</p>
   <section class="tally lab-sec"><span class="tally-n num" id="ntr" data-n="${L.n_trials || 0}">${fmtN(L.n_trials)}</span><span class="tally-k">Total attempts, counting every version tested</span></section>
   <ul class="lbadges lab-sec" aria-label="Levels">${L.badges.map(b => `<li class="lb ${b.earned ? "on" : ""}"><b class="num">${fmtN(b.n)}</b><span>${esc(b.label)}</span><small>${esc(plain(b.note))}</small></li>`).join("")}</ul>
   <h2 class="sec">Batch runs</h2>${freshTxt ? `<p class="lab-fresh">${esc(freshTxt)}.</p>` : ""}
@@ -581,60 +708,19 @@ function bindLab() {
 }
 window.addEventListener("resize", () => { if (CUR_TAB === "lab" && DATA && DATA.lab) $$(".kgrid").forEach(cv => { cv.width = 0; drawGrid(cv, DATA.lab.runs[+cv.dataset.run], 1); }); });
 
-/* ---------- bots ---------- */
-function botCard(b) {
-  const pnl = `<div class="rec"><b class="${signCls(b.pnl)}">${money(b.pnl, true)}</b><span>${b.kind === "meme" ? "Paper profit" : "Profit"}</span></div>`;
-  const rec = b.kind === "research"
-    ? `<div class="rec"><b>${b.tests}</b><span>Ideas tested</span></div><div class="rec"><b>${b.passed}</b><span>Passed</span></div>`
-    : `<div class="rec"><b>${b.trades}</b><span>Trades</span></div><div class="rec"><b>${b.wins}${MINUS}${b.losses}</b><span>Won, lost</span></div>${pnl}${b.trades ? `<div class="rec"><b>${fmtR(b.totalR)}</b><span class="term" data-t="r">Total R</span></div>` : ""}`;
-  const state = {running: "Running", retired: "Retired", building: "Being built"}[b.status] || esc(b.status);
-  const ts = b.test_score;
-  const test = ts ? `<div class="note">Screen result: ${ts.trades} past trades, ${ts.win_rate}% won, ${fmtR(ts.avgR)} per trade.</div>` : "";
-  const name = plain(b.name), code = String(b.id).replace(/^FWD:/, "");
-  return `<article class="bot">
-    <div class="bot-head"><div><div class="name">${esc(name)}</div>${code !== name && b.kind === "lab" ? `<div class="code">${esc(code)}</div>` : ""}</div><span class="state ${esc(b.status)}">${state}</span></div>
-    ${b.role ? `<div class="role">${esc(plain(b.role))}</div>` : ""}
-    ${b.desc ? `<p>${termify(esc(plain(b.desc)))}</p>` : ""}
-    ${b.status_note ? `<div class="note">${termify(esc(plain(b.status_note)))}</div>` : ""}${test}
-    <div class="recs">${rec}</div></article>`;
-}
-function bots() {
-  const active = DATA.bots.filter(b => b.status !== "retired"), retired = DATA.bots.filter(b => b.status === "retired");
-  return `<h1 class="page-title">Bots</h1><p class="page-sub">Running, in testing, and retired.</p>
-    <div>${active.map(botCard).join("")}</div>
-    ${retired.length ? `<h2 class="sec">Retired</h2><div class="bots-retired">${retired.map(botCard).join("")}</div>` : ""}`;
-}
-
-/* ---------- learn ---------- */
-function learn() {
-  return `<h1 class="page-title">Learn</h1><p class="page-sub">Tap any dotted word in the app, like <span class="term" data-t="stop loss">stop loss</span>, to see what it means.</p>
-  <dl class="gloss">${GLOSS.map(([w, d]) => `<div><dt>${esc(w[0].toUpperCase() + w.slice(1))}</dt><dd>${esc(d)}</dd></div>`).join("")}</dl>
-  <h2 class="sec">How the desk works</h2>
-  <ol class="steps">
-    <li>Research tests new ideas on past prices every hour.</li>
-    <li>Ideas that pass move to the lab and trade the demo account with tiny bets.</li>
-    <li>Lab bots that lose too much, or show no edge after 30 trades, retire on their own.</li>
-    <li>Real money needs your explicit go-ahead. This app can't switch to it.</li>
-  </ol>
-  <button class="linkrow" id="settings" type="button"><span>Settings</span>${CHEV}</button>
-  <p class="foot">Desk Buddy is read-only. It can't buy, sell or move money.<br>Days and times are Pacific time, the desk's clock.</p>`;
-}
-
 /* ---------- skeleton (shown while the saved key decrypts the desk) ---------- */
 function skeleton() {
-  const row = `<div class="sk-row"><span class="sk sk-dot"></span><span class="sk sk-line"></span><span class="sk sk-line s"></span></div>`;
+  const row = `<div class="sk-row"><span class="sk sk-line"></span><span class="sk sk-line s"></span></div>`;
   return `<div class="sk-wrap" aria-busy="true" aria-label="Loading the desk">
-    <span class="sk sk-badge"></span><span class="sk sk-bal"></span>
-    <div class="sk-figs"><span class="sk sk-fig"></span><span class="sk sk-fig"></span></div>
-    <span class="sk sk-chart"></span><span class="sk sk-ctl"></span>
-    <div style="margin-top:36px">${row}${row}${row}</div></div>`;
+    <span class="sk sk-title"></span><span class="sk sk-sub"></span>
+    <div style="margin-top:28px">${row}${row}${row}${row}</div></div>`;
 }
 let BOOTING = false;
 
 /* ---------- lock ---------- */
 function lockScreen() {
   if (!ENVELOPE) return `<div class="lockwrap"><div class="lockico">${LOCK}</div>
-    <h1>Can't reach the desk</h1><p>No connection, and no saved copy on this phone yet. Connect to the internet and try again.</p>
+    <h1>Can't reach the desk</h1><p>No connection, and no saved copy on this device yet. Connect to the internet and try again.</p>
     <button class="btn" id="retry" type="button">Try again</button></div>`;
   return `<div class="lockwrap"><div class="lockico">${LOCK}</div>
     <h1>Locked</h1><p>Enter your passcode.</p>
@@ -642,24 +728,26 @@ function lockScreen() {
     <input id="code" class="field" type="text" inputmode="text" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Passcode" enterkeyhint="go">
     <p id="lockerr" class="err" role="alert"></p>
     <button class="btn" id="unlock" type="button">Unlock</button>
-    <p class="fine">Stays unlocked on this phone until you lock it.</p></div>`;
+    <p class="fine">Stays unlocked on this device until you lock it.</p></div>`;
 }
 function bindLock() {
   const retry = $("#retry"); if (retry) { retry.onclick = () => { retry.disabled = true; retry.textContent = "Trying"; load(); }; return; }
   const go = async () => {
     const btn = $("#unlock"), err = $("#lockerr"), code = $("#code");
     if (!code.value.trim()) { err.textContent = "Type the passcode first."; return; }
-    btn.disabled = true; btn.textContent = "Unlocking…"; err.textContent = "";
+    btn.disabled = true; btn.textContent = "Unlocking…"; err.textContent = ""; code.classList.remove("bad");
     try { await tryUnlock(code.value); }
     catch (e) {
       err.textContent = "That passcode didn't work. Check the spelling and try again.";
       btn.disabled = false; btn.textContent = "Unlock";
-      if (moving()) G.fromTo(code, {x: 0}, {keyframes: {x: [0, -8, 7, -5, 3, 0]}, duration: .42, ease: "power1.out"});
+      code.classList.add("bad"); code.setAttribute("aria-invalid", "true");
+      if (moving()) G.fromTo(code, {x: 0}, {keyframes: {x: [0, -10, 10, -6, 6, -3, 0]}, duration: .36, ease: "none", clearProps: "transform"});
       code.select();
     }
   };
   $("#unlock").onclick = go;
   $("#code").onkeydown = e => { if (e.key === "Enter") go(); };
+  $("#code").oninput = e => { e.target.classList.remove("bad"); e.target.removeAttribute("aria-invalid"); };
   setTimeout(() => { const c = $("#code"); if (c) c.focus(); }, 250);
 }
 
@@ -668,7 +756,8 @@ function placeInd(animate) {
   const nav = $(".tabs"); if (!nav) return;
   let ind = nav.querySelector(".ind");
   if (!ind) { ind = document.createElement("span"); ind.className = "ind"; ind.setAttribute("aria-hidden", "true"); nav.appendChild(ind); }
-  const a = nav.querySelector('a[aria-current="page"]') || nav.querySelector('a[data-tab="home"]');
+  const a = nav.querySelector('a[aria-current="page"]');
+  if (!a) { ind.style.opacity = 0; return; }
   const x = a.offsetLeft + (a.offsetWidth - 28) / 2;
   if (!animate) { ind.style.transition = "none"; ind.style.transform = `translateX(${x}px)`; void ind.offsetWidth; ind.style.transition = ""; }
   else ind.style.transform = `translateX(${x}px)`;
@@ -676,32 +765,37 @@ function placeInd(animate) {
 }
 window.addEventListener("resize", () => placeInd(false));
 
-/* ---------- render + transitions ---------- */
+/* ---------- routing, render + transitions ---------- */
+function route() {
+  let r = decodeURIComponent((location.hash || "#today").slice(1));
+  if (OLD_ROUTES[r]) r = OLD_ROUTES[r];
+  if (r.startsWith("dd/")) return {tab: "dd", id: r.slice(3), nav: "deepdives"};
+  if (r === "lab") return {tab: "lab", nav: null};
+  return TABS.includes(r) ? {tab: r, nav: r} : {tab: "today", nav: "today"};
+}
 function render(opts = {}) {
-  const view = $("#view");
-  const route = (location.hash || "#home").slice(1);
-  const tab = TABS.includes(route) || route === "lab" ? route : "home";   // lab is a subview of Home, not a fifth tab
-  const navTab = tab === "lab" ? "home" : tab;
-  $$(".tabs a").forEach(a => a.dataset.tab === navTab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  const view = $("#view"), rt = route();
+  $$(".tabs a").forEach(a => a.dataset.tab === rt.nav ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.body.classList.toggle("locked", !UNLOCKED);
   if (UNLOCKED) placeInd(!!opts.dir && moving());
-  document.body.classList.toggle("live", !!(UNLOCKED && DATA && DATA.account && DATA.account.mode === "LIVE"));
   const paint = () => {
     killView();
     if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; return; }
-    view.innerHTML = ({home, feed, bots, learn, lab}[tab])();
-    CUR_TAB = tab;
-    if (tab === "home") { bindChart(); const ctl = $("#ctl"); if (ctl) ctl.onclick = e => { if (!e.target.closest(".term")) flip(); }; if (ENTRANCE) { ENTRANCE = false; homeEntrance(); } }
-    if (tab === "feed") bindFeed();
-    if (tab === "lab") bindLab();
-    const st = $("#settings"); if (st) st.onclick = () => settings();
+    view.innerHTML = rt.tab === "dd" ? reader(rt.id) : ({today, news, portfolio, deepdives, scorecard, watchlist, lab}[rt.tab])();
+    CUR_TAB = rt.tab;
+    if (rt.tab === "scorecard") bindScore();
+    if (rt.tab === "portfolio") bindPort();
+    if (rt.tab === "watchlist") bindWatch();
+    if (rt.tab === "lab") bindLab();
+    $$("tr.go").forEach(tr => tr.onclick = e => { if (!e.target.closest("a")) location.hash = "#dd/" + encodeURIComponent(tr.dataset.dd); });
+    if (ENTRANCE && rt.tab !== "lab") { ENTRANCE = false; entrance(); }
   };
   if (!moving() || !view.childElementCount || !(opts.dir || opts.fade)) { paint(); return; }
   G.killTweensOf(view);
   const dx = opts.dir ? 14 * Math.sign(opts.dir) : 0, dy = opts.fade ? 8 : 0;
   G.to(view, {autoAlpha: 0, x: -dx, y: -dy / 2, duration: .14, ease: "power1.in", onComplete: () => {
     paint();
-    const skipIn = opts.fade && UNLOCKED && CUR_TAB === "home" && VIEW_TWEENS.length; // entrance timeline handles it
+    const skipIn = opts.fade && UNLOCKED && VIEW_TWEENS.length && CUR_TAB !== "lab" && CUR_TAB !== "scorecard"; // entrance handles it
     if (skipIn) G.set(view, {autoAlpha: 1, x: 0, y: 0, clearProps: "transform,opacity,visibility"});
     else G.fromTo(view, {autoAlpha: 0, x: dx, y: dy}, {autoAlpha: 1, x: 0, y: 0, duration: .3, ease: "power3.out", clearProps: "transform,opacity,visibility"});
   }});
@@ -741,75 +835,25 @@ function sheet(html) {
   setTimeout(() => { const f = panel.querySelector("button"); if (f) f.focus({preventScroll: true}); }, 50);
   return bg;
 }
-function settings(note) {
-  const has = !!localStorage.getItem(TOKEN_KEY);
+function settings() {
   const bg = sheet(`<h2 id="sh-t">Settings</h2>
-    ${note ? `<p class="desc">${esc(note)}</p>` : ""}
     <button class="btn danger" id="locknow" type="button">Lock Desk Buddy</button>
-    <p class="small muted">Hides the desk on this phone until the passcode is entered again.</p>
+    <p class="small muted">Hides the desk on this device until the passcode is entered again.</p>
     <hr>
-    <h2 style="font-size:1.125rem">Switch key</h2>
-    <p>The switch needs a GitHub key so only you can flip it. The key is stored on this phone only.</p>
-    <ol class="steps-small">
-      <li>GitHub, Settings, Developer settings, Fine-grained tokens, Generate new token.</li>
-      <li>Repository access: only <b>${REPO}</b>.</li>
-      <li>Permissions: <b>Contents, read and write</b>. Nothing else.</li>
-    </ol>
-    <label class="sr" for="tok">Switch key</label>
-    <input id="tok" class="field" type="password" autocomplete="off" placeholder="${has ? "Key saved. Paste a new one to replace it." : "Paste key"}">
-    <button class="btn" id="save" type="button">Save key</button>${has ? `<button class="btn quiet" id="forget" type="button">Remove key</button>` : ""}
+    <a class="linkrow" href="#lab" id="labl"><span class="lr-txt"><b>Lab archive</b><span>The paused forex research lab, read-only.</span></span>${CHEV}</a>
+    <p class="small muted">Research notes, not advice. Desk Buddy can't buy, sell or move money. Days are Pacific time.</p>
     <button class="btn outline" id="close" type="button">Close</button>`);
   bg.querySelector("#locknow").onclick = async () => { await bg.close(); lockApp(); };
-  bg.querySelector("#save").onclick = async () => {
-    const v = bg.querySelector("#tok").value.trim();
-    if (!v) { bg.querySelector("#tok").focus(); return; }
-    localStorage.setItem(TOKEN_KEY, v); await bg.close(); loadSwitch();
-  };
-  const fg = bg.querySelector("#forget"); if (fg) fg.onclick = async () => { localStorage.removeItem(TOKEN_KEY); await bg.close(); };
+  bg.querySelector("#labl").onclick = async e => { e.preventDefault(); await bg.close(); location.hash = "#lab"; };
   bg.querySelector("#close").onclick = () => bg.close();
-}
-function flip() {
-  const tok = localStorage.getItem(TOKEN_KEY);
-  if (!tok) return settings("Add a switch key below to use the switch.");
-  const on = switchOn();
-  const bg = sheet(on
-    ? `<h2 id="sh-t">Pause new trades?</h2><p class="desc">Bots stop opening <b>new</b> trades. Open trades keep their stop and target and close normally. Takes effect within about 15 minutes.</p><div class="acts"><button class="btn" id="yes" type="button">Pause new trades</button><button class="btn quiet" id="no" type="button">Cancel</button></div>`
-    : `<h2 id="sh-t">Allow new trades?</h2><p class="desc">Bots can open trades again, under the usual safety rules. This never switches to real money.</p><div class="acts"><button class="btn" id="yes" type="button">Allow new trades</button><button class="btn quiet" id="no" type="button">Cancel</button></div>`);
-  bg.querySelector("#no").onclick = () => bg.close();
-  const yes = bg.querySelector("#yes");
-  yes.onclick = async () => {
-    yes.disabled = true; yes.textContent = "Saving…";
-    const old = bg.querySelector(".err"); if (old) old.remove();
-    try { await writeSwitch(tok, on ? "off" : "on"); await bg.close(); await loadSwitch(); }
-    catch (e) {
-      yes.disabled = false; yes.textContent = on ? "Pause new trades" : "Allow new trades";
-      bg.querySelector(".acts").insertAdjacentHTML("beforeend", `<p class="err" role="alert">${esc(e.message)}</p>`);
-    }
-  };
-}
-async function writeSwitch(tok, entries) {
-  const url = `https://api.github.com/repos/${REPO}/contents/${SWITCH_PATH}`, h = {Authorization: "Bearer " + tok, Accept: "application/vnd.github+json"};
-  let cur;
-  try { cur = await fetch(url, {headers: h, cache: "no-store"}); }
-  catch (e) { throw new Error("Couldn't save: no connection. Try again when you're online."); }
-  const sha = cur.ok ? (await cur.json()).sha : undefined;
-  const body = {entries, changed_utc: new Date().toISOString(), by: "Desk Buddy app",
-    note: "entries=off pauses NEW entries only. Never closes trades, never changes paper/live, never clears HALT_PAPER."};
-  const r = await fetch(url, {method: "PUT", headers: h, body: JSON.stringify({message: `switch: entries ${entries}`, content: btoa(JSON.stringify(body, null, 2) + "\n"), sha})});
-  if (!r.ok) {
-    const why = r.status === 401 ? "GitHub rejected the key. Paste a fresh one in Settings."
-      : r.status === 403 || r.status === 404 ? `The key can't write to ${REPO}. Give it Contents read and write on that repo.`
-      : `GitHub returned ${r.status}. Try again in a minute.`;
-    throw new Error("Couldn't save. " + why);
-  }
 }
 
 /* ---------- boot ---------- */
 window.addEventListener("hashchange", () => {
-  const next = (location.hash || "#home").slice(1);
-  const dir = next === "lab" || CUR_TAB === "lab" ? 0 : TABS.indexOf(next) - TABS.indexOf(CUR_TAB);
+  const next = route(), prev = CUR_TAB;
+  const dir = TABS.includes(next.tab) && TABS.includes(prev) ? TABS.indexOf(next.tab) - TABS.indexOf(prev) : 0;
   $("#tip").hidden = true;
-  render({dir: CUR_TAB && dir ? dir : 0, fade: !dir});
+  render({dir: prev && dir ? dir : 0, fade: !dir});
   scrollTo(0, 0);
 });
 $("#gear").onclick = () => settings();

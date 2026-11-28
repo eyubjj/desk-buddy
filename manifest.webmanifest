@@ -1,8 +1,8 @@
 {
   "name": "Desk Buddy",
   "short_name": "Desk Buddy",
-  "description": "Read-only view of your paper trading desk.",
-  "start_url": "./#home",
+  "description": "Private investment research desk: daily leads, deep-dives and a scorecard vs SPY. Research only.",
+  "start_url": "./#today",
   "scope": "./",
   "display": "standalone",
   "background_color": "#0B0D10",
