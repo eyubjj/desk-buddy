@@ -4,45 +4,95 @@ const SWITCH_PATH = "control/desk_switch.json";
 const TOKEN_KEY = "deskbuddy_token";
 const KEY_STORE = "deskbuddy_key";            // raw AES key, local to this phone
 const KDF_STORE = "deskbuddy_kdf";
-let DATA = null, SWITCH = null, FILTER = "all", ENVELOPE = null, UNLOCKED = false;
+const TABS = ["home", "feed", "bots", "learn"];
+let DATA = null, SWITCH = null, SWITCH_STATE = "loading", FILTER = "all", ENVELOPE = null, UNLOCKED = false, OFFLINE = false;
+let ENTRANCE = true;                          // play the home entrance once per launch / unlock
+let CUR_TAB = null;
 
+/* ---------- glossary ---------- */
 const GLOSS = [
-  ["paper trade", "📝", "A pretend trade with fake (demo) money. Real prices, zero real risk. It's practice."],
-  ["pip", "🔬", "The tiniest step a currency price usually moves, like 1 cent for a dollar price."],
-  ["stop loss", "🛟", "A safety exit set before the trade. If price goes the wrong way to this spot, the bot gets out so the loss stays small."],
-  ["profit target", "🎯", "The spot where the bot takes its win and leaves."],
-  ["R", "📏", "R = the amount the bot risked on a trade. +2R means it won double what it risked; −1R means it lost exactly what it risked."],
-  ["win rate", "🏆", "Out of every 10 trades, how many were winners. 6/10 = 60%."],
-  ["spread", "🎟️", "The broker's small fee on every trade (difference between buy and sell price). Many tiny trades = many fees."],
-  ["edge", "🗡️", "A real, repeatable advantage: a rule that wins more than it loses over many trades, after fees."],
-  ["backtest", "⏪", "Testing an idea on old prices to see how it would have done."],
-  ["live lab", "🔬", "Ideas that passed the backtest get tried on the demo account with tiny bets to prove they still work today."],
-  ["drawdown", "📉", "How far the account has dropped from its highest point."],
-  ["safety brake", "🛑", "If the account drops 2% in a day, all bots stop opening trades until tomorrow."],
+  ["paper trade", "A trade with demo money at real prices. No real money is at risk."],
+  ["pip", "The smallest usual step in a currency price. For EUR/USD that is 0.0001."],
+  ["stop loss", "An exit set before the trade opens. If price moves the wrong way to that level, the bot closes the trade so the loss stays small."],
+  ["profit target", "The price where the bot takes its win and closes the trade."],
+  ["R", "The amount a trade risked. +2R means it won twice what it risked. −1R means it lost exactly what it risked."],
+  ["win rate", "The share of closed trades that made money. 6 of 10 is 60%."],
+  ["spread", "The gap between the buy and sell price, paid on every trade. Many small trades pay it many times."],
+  ["edge", "A rule that wins more than it loses over many trades, after costs."],
+  ["backtest", "Running an idea on past prices to see how it would have done."],
+  ["lab", "Where ideas that pass the backtest trade the demo account with tiny bets, to check they still work today."],
+  ["drawdown", "How far the account has fallen from its highest point."],
+  ["safety brake", "If the account falls 2% in one day, every bot stops opening trades until the next day."],
 ];
-const TERMS = {}; GLOSS.forEach(([w, e, d]) => TERMS[w.toLowerCase()] = `${e} ${d}`);
+const TERMS = {}; GLOSS.forEach(([w, d]) => TERMS[w.toLowerCase()] = [w, d]);
 
+/* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const fmt$ = (v, sign) => (sign ? (v > 0 ? "+" : v < 0 ? "−" : "") : (v < 0 ? "−" : "")) + "$" + Math.abs(v).toLocaleString(undefined, {minimumFractionDigits: Math.abs(v) < 100 ? 2 : 0, maximumFractionDigits: 2});
-function ago(t) {
-  const s = (Date.now() - new Date(t)) / 1000;
-  if (s < 90) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago";
-  if (s < 86400) return Math.round(s / 3600) + " h ago"; return Math.round(s / 86400) + " days ago";
+const $$ = s => Array.from(document.querySelectorAll(s));
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+// strip emoji that older data or builder text may still carry; the UI uses monochrome glyphs only
+const plain = s => String(s ?? "").replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}️‍⃣〰]/gu, "").replace(/\s{2,}/g, " ").replace(/^[\s:,.-]+/, "").trim();
+const MINUS = "−";
+function money(v, sign) {
+  v = Number(v) || 0;
+  const a = Math.abs(v), s = sign ? (v > 0.004 ? "+" : v < -0.004 ? MINUS : "") : (v < -0.004 ? MINUS : "");
+  return s + "$" + a.toLocaleString("en-US", {minimumFractionDigits: a >= 1000 ? 0 : 2, maximumFractionDigits: a >= 1000 ? 0 : 2});
 }
-const when = t => new Date(t).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"});
-const dayKey = t => new Date(t).toLocaleDateString([], {weekday: "long", month: "short", day: "numeric"});
+function balHTML(v) {
+  const s = (Number(v) || 0).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const [d, c] = s.split(".");
+  return (v < 0 ? MINUS : "") + "$" + d.replace("-", "") + `<span class="c">.${c}</span>`;
+}
+const signCls = v => v > 0.004 ? "up" : v < -0.004 ? "down" : "flat";
+const fmtR = r => (r > 0 ? "+" : r < 0 ? MINUS : "") + Math.abs(r) + "R";
+function ago(t) {
+  const s = Math.max(0, (Date.now() - new Date(t)) / 1000);
+  if (s < 90) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  const d = Math.round(s / 86400); return d + (d === 1 ? " day ago" : " days ago");
+}
+const timeOf = t => new Date(t).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+const shortDate = t => new Date(t).toLocaleDateString([], {month: "short", day: "numeric"});
+function dayKey(t) {
+  const d = new Date(t), today = new Date(), y = new Date(); y.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  return d.toLocaleDateString([], {weekday: "long", month: "short", day: "numeric"});
+}
 function termify(html) {
-  return html.replace(/\b(stop loss|profit target|win rate|spread|paper trade|live lab|safety brake|backtest|drawdown|edge|pip)\b/gi,
+  return html.replace(/\b(stop loss|profit target|win rate|spread|paper trade|safety brake|backtest|drawdown|edge|pip)\b/gi,
     m => `<span class="term" data-t="${esc(m.toLowerCase())}">${m}</span>`)
+    .replace(/\b(the) (lab)\b/gi, `$1 <span class="term" data-t="lab">$2</span>`)
     .replace(/([+−-]?\d+(?:\.\d+)?R)\b/g, `<span class="term" data-t="r">$1</span>`);
 }
+
+/* ---------- motion ---------- */
+const G = window.gsap || null;
+let REDUCED = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)").matches : false;
+if (G) {
+  G.matchMedia().add({reduce: "(prefers-reduced-motion: reduce)", full: "(prefers-reduced-motion: no-preference)"},
+    ctx => { REDUCED = !!ctx.conditions.reduce; });
+}
+const moving = () => !!G && !REDUCED;
+let VIEW_TWEENS = [];
+const track = t => (VIEW_TWEENS.push(t), t);
+function killView() { VIEW_TWEENS.forEach(t => t.kill()); VIEW_TWEENS = []; }
+
+/* ---------- term tips ---------- */
 document.addEventListener("click", e => {
   const t = e.target.closest(".term"), tip = $("#tip");
-  if (t) { tip.textContent = TERMS[t.dataset.t] || ""; tip.hidden = false; clearTimeout(tip._t); tip._t = setTimeout(() => tip.hidden = true, 6000); e.stopPropagation(); }
-  else tip.hidden = true;
+  if (t && TERMS[t.dataset.t]) {
+    const [w, d] = TERMS[t.dataset.t];
+    tip.innerHTML = `<b>${esc(w[0].toUpperCase() + w.slice(1))}</b>${esc(d)}`;
+    tip.hidden = false;
+    if (moving()) G.fromTo(tip, {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .2, ease: "power2.out"});
+    clearTimeout(tip._t); tip._t = setTimeout(() => tip.hidden = true, 7000);
+    e.stopPropagation();
+  } else tip.hidden = true;
 });
+window.addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 4), {passive: true});
 
+/* ---------- crypto (AES-GCM envelope, PBKDF2-SHA256) ---------- */
 function b64dec(s) {
   const bin = atob(s);
   const u = new Uint8Array(bin.length);
@@ -83,21 +133,29 @@ function lockApp() {
   localStorage.removeItem(KEY_STORE);
   localStorage.removeItem(KDF_STORE);
   localStorage.removeItem("deskbuddy_data"); // leftover plaintext from the first public version
-  DATA = null; UNLOCKED = false;
-  render();
+  DATA = null; UNLOCKED = false; ENTRANCE = true;
+  render({fade: true});
 }
 async function tryUnlock(pass) {
   const key = await deriveKey(pass, ENVELOPE.salt, ENVELOPE.iter);
   const data = await decryptWith(key);
   await rememberKey(key);
-  DATA = data; UNLOCKED = true;
+  DATA = data; UNLOCKED = true; ENTRANCE = true;
   localStorage.removeItem("deskbuddy_data");
-  $("#fresh").classList.remove("off");
-  $("#fresh").textContent = "🔄 updated " + ago(DATA.generated_utc);
-  render();
+  setFresh();
+  if (location.hash && location.hash !== "#home") history.replaceState(null, "", "#home");
+  render({fade: true});
   loadSwitch();
 }
 
+/* ---------- loading ---------- */
+function setFresh() {
+  const el = $("#fresh");
+  if (!UNLOCKED || !DATA) { el.textContent = ENVELOPE ? "Locked" : "Offline"; el.classList.remove("warn"); return; }
+  const age = (Date.now() - new Date(DATA.generated_utc)) / 60000;
+  el.textContent = (OFFLINE ? "Offline, updated " : "Updated ") + ago(DATA.generated_utc);
+  el.classList.toggle("warn", OFFLINE || age > 45);
+}
 async function load() {
   localStorage.removeItem("deskbuddy_data");
   let offline = false;
@@ -106,7 +164,6 @@ async function load() {
     if (!r.ok) throw new Error("data " + r.status);
     ENVELOPE = await r.json();
     if (!ENVELOPE || !ENVELOPE.ct) throw new Error("bad envelope");
-    $("#fresh").classList.remove("off");
   } catch (e) {
     offline = true;
     // service worker may have the ciphertext cached under data.json
@@ -116,15 +173,16 @@ async function load() {
       if (!ENVELOPE || !ENVELOPE.ct) ENVELOPE = null;
     } catch (e2) { ENVELOPE = ENVELOPE || null; }
   }
-  if (!ENVELOPE) { UNLOCKED = false; DATA = null; render(); return; }
+  OFFLINE = offline;
+  if (!ENVELOPE) { UNLOCKED = false; DATA = null; setFresh(); render(); return; }
   try {
     const key = await importStoredKey();
     if (key) {
-      DATA = await decryptWith(key);
-      UNLOCKED = true;
-      $("#fresh").classList.toggle("off", offline);
-      $("#fresh").textContent = (offline ? "📴 offline · " : "🔄 ") + "updated " + ago(DATA.generated_utc);
-      render();
+      const fresh = await decryptWith(key);
+      const same = UNLOCKED && DATA && DATA.generated_utc === fresh.generated_utc;
+      DATA = fresh; UNLOCKED = true;
+      setFresh();
+      if (!same) render();
       if (!offline) loadSwitch();
       return;
     }
@@ -132,19 +190,7 @@ async function load() {
     localStorage.removeItem(KEY_STORE);
     localStorage.removeItem(KDF_STORE);
   }
-  UNLOCKED = false; DATA = null; render();
-}
-
-function lockScreen(err) {
-  return `<div class="lockwrap"><div class="card lavender lockcard">
-    <div class="lockico">🔒</div>
-    <h2>Psst, this desk is private</h2>
-    <p>Type your secret words to peek inside. They're four little words and a number.</p>
-    <input id="code" type="text" inputmode="text" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="word-word-word-word-00">
-    <p id="lockerr" class="small" style="color:var(--red);min-height:1.2em">${err ? esc(err) : ""}</p>
-    <button class="btn" id="unlock">Unlock</button>
-    <p class="small muted">It stays unlocked on this phone until you tap Lock in Settings.</p>
-  </div></div>`;
+  UNLOCKED = false; DATA = null; setFresh(); render();
 }
 async function loadSwitch() {
   try {
@@ -157,189 +203,422 @@ async function loadSwitch() {
     } else {
       const r = await fetch(`https://raw.githubusercontent.com/${REPO}/main/${SWITCH_PATH}?t=${Date.now()}`, {cache: "no-store"});
       SWITCH = r.ok ? await r.json() : (r.status === 404 ? {entries: "on"} : null);
+      if (!SWITCH) throw new Error(r.status);
     }
-  } catch (e) { SWITCH = DATA && DATA.switch ? DATA.switch : null; }
-  if ((location.hash || "#home") === "#home") render();
+    SWITCH_STATE = "ok";
+  } catch (e) { SWITCH = DATA && DATA.switch ? DATA.switch : null; SWITCH_STATE = "failed"; }
+  updateSwitch();
 }
 
-function chart(eq) {
-  if (!eq || eq.length < 2) return `<div class="empty small">The chart grows after the first trades close 🌱</div>`;
-  const W = 340, H = 150, P = 8, vs = eq.map(p => p.v), lo = Math.min(...vs), hi = Math.max(...vs), span = (hi - lo) || 1;
-  const x = i => P + i * (W - 2 * P) / (eq.length - 1), y = v => P + (H - 2 * P) * (1 - (v - lo) / span);
-  const line = eq.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join("");
-  const up = vs[vs.length - 1] >= vs[0], col = up ? "#12A66A" : "#E5486B";
-  const base = y(eq[0].v);
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="balance chart">
-    <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".35"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
-    <line x1="${P}" x2="${W - P}" y1="${base}" y2="${base}" stroke="#B9B3D6" stroke-dasharray="4 5"/>
-    <path d="${line}L${x(eq.length - 1)},${H}L${x(0)},${H}Z" fill="url(#g)"/>
-    <path d="${line}" fill="none" stroke="${col}" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${x(eq.length - 1)}" cy="${y(vs[vs.length - 1])}" r="6" fill="#fff" stroke="${col}" stroke-width="3"/></svg>`;
+/* ---------- glyphs ---------- */
+const GLYPH = {
+  win: '<path d="M7 17 17 7M9 7h8v8"/>', loss: '<path d="M7 7l10 10M17 9v8H9"/>', open: '<path d="M12 5v14M5 12h14"/>',
+  halt: '<path d="M9 6v12M15 6v12"/>', research: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/>',
+  promote: '<path d="M12 19V5M6 11l6-6 6 6"/>', recap: '<path d="M6 20v-8M12 20V5M18 20v-11"/>',
+  hello: '<circle cx="12" cy="12" r="3.5"/>', check: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.5"/>',
+  retire: '<path d="M6 12h12"/>',
+};
+const glyph = k => `<span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${GLYPH[k] || GLYPH.hello}</svg></span>`;
+const CHEV = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+const LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>';
+
+/* ---------- chart ---------- */
+function chartWidth() {
+  const v = $("#view"), cs = getComputedStyle(v);
+  return Math.max(280, Math.min(560, v.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) + 8));
+}
+function chart(eq, start) {
+  if (!eq || eq.length < 2) return `<div class="chart-empty">The balance chart starts after the first trade closes.</div>`;
+  const W = Math.round(chartWidth()), H = 188, T = 22, B = 26, L = 4, R = 10;
+  const vs = eq.map(p => p.v), lo0 = Math.min(start, ...vs), hi0 = Math.max(start, ...vs);
+  const pad = (hi0 - lo0) * .14 || Math.max(1, start * .002), lo = lo0 - pad, hi = hi0 + pad;
+  const x = i => L + i * (W - L - R) / (eq.length - 1), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const pts = eq.map((p, i) => [x(i), y(p.v)]);
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("");
+  const base = y(start), last = pts[pts.length - 1], endCls = signCls(vs[vs.length - 1] - start);
+  const area = `${line}L${last[0].toFixed(1)},${base.toFixed(1)}L${L},${base.toFixed(1)}Z`;
+  const goesUp = vs.find(v => Math.abs(v - start) > .004) > start;
+  const lblY = goesUp ? base + 15 : base - 7;
+  const t0 = eq[0].t || eq[1].t, t1 = eq[eq.length - 1].t;
+  return `<figure class="chart">
+    <svg id="eq" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Balance after each closed trade, from ${money(start)} to ${money(vs[vs.length - 1])}">
+      <defs>
+        <clipPath id="cu"><rect x="0" y="0" width="${W}" height="${base.toFixed(1)}"/></clipPath>
+        <clipPath id="cd"><rect x="0" y="${base.toFixed(1)}" width="${W}" height="${H}"/></clipPath>
+        <clipPath id="rv"><rect id="rvr" x="0" y="-20" width="${W + 20}" height="${H + 40}"/></clipPath>
+      </defs>
+      <line class="base" x1="${L}" x2="${W}" y1="${base.toFixed(1)}" y2="${base.toFixed(1)}"/>
+      <text class="lbl" x="${L}" y="${lblY.toFixed(1)}">Start ${money(start)}</text>
+      <g clip-path="url(#rv)">
+        <path class="a-up" d="${area}" clip-path="url(#cu)"/>
+        <path class="a-down" d="${area}" clip-path="url(#cd)"/>
+        <path class="line" d="${line}"/>
+        <circle class="end ${endCls}" cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="5.5"/>
+      </g>
+      <line class="scrub" x1="0" x2="0" y1="${T - 8}" y2="${H - B}"/>
+      <circle class="sdot" r="4.5" cx="0" cy="0"/>
+      ${t0 ? `<text class="lbl" x="${L}" y="${H - 6}">${esc(shortDate(t0))}</text>` : ""}
+      ${t1 ? `<text class="lbl" x="${W - 2}" y="${H - 6}" text-anchor="end">${esc(dayKey(t1) === "Today" ? "Today" : shortDate(t1))}</text>` : ""}
+    </svg>
+  </figure>
+  <p class="readout" id="readout"></p>`;
+}
+function readoutIdle() {
+  const eq = DATA.account.equity, n = eq.length - 1;
+  return n > 0 ? `${n} closed trade${n === 1 ? "" : "s"} since ${esc(shortDate(eq[0].t || eq[1].t))}. Drag the chart to see each one.` : "";
+}
+function bindChart() {
+  const svg = $("#eq"), ro = $("#readout");
+  if (!svg || !ro) return;
+  ro.innerHTML = readoutIdle();
+  const eq = DATA.account.equity, start = DATA.account.start;
+  const vb = svg.viewBox.baseVal, W = vb.width, L = 4, R = 10, H = vb.height, T = 22, B = 26;
+  const vs = eq.map(p => p.v), lo0 = Math.min(start, ...vs), hi0 = Math.max(start, ...vs);
+  const pad = (hi0 - lo0) * .14 || Math.max(1, start * .002), lo = lo0 - pad, hi = hi0 + pad;
+  const x = i => L + i * (W - L - R) / (eq.length - 1), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const rule = svg.querySelector(".scrub"), dot = svg.querySelector(".sdot");
+  const show = e => {
+    const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) * W / r.width;
+    const i = Math.max(0, Math.min(eq.length - 1, Math.round((px - L) / ((W - L - R) / (eq.length - 1)))));
+    const p = eq[i], cx = x(i).toFixed(1);
+    rule.setAttribute("x1", cx); rule.setAttribute("x2", cx); rule.style.opacity = 1;
+    dot.setAttribute("cx", cx); dot.setAttribute("cy", y(p.v).toFixed(1)); dot.style.opacity = 1;
+    const d = p.v - start;
+    ro.innerHTML = i === 0 ? `<b>${money(p.v)}</b> at the start` :
+      `<b>${money(p.v)}</b> <span class="${signCls(d)}">${money(d, true)}</span> vs start, after trade ${i}${p.t ? ", " + esc(shortDate(p.t)) + " " + esc(timeOf(p.t)) : ""}`;
+  };
+  const hide = () => { rule.style.opacity = 0; dot.style.opacity = 0; ro.innerHTML = readoutIdle(); };
+  svg.addEventListener("pointerdown", show);
+  svg.addEventListener("pointermove", e => { if (e.pointerType === "mouse" || e.buttons || e.pressure) show(e); });
+  ["pointerup", "pointerleave", "pointercancel"].forEach(ev => svg.addEventListener(ev, hide));
 }
 
+/* ---------- home ---------- */
 function todayChange() {
   const today = new Date().toDateString();
   return DATA.feed.filter(f => (f.kind === "win" || f.kind === "loss") && f.bot !== "MEME" && f.amount != null && new Date(f.t).toDateString() === today)
     .reduce((a, f) => a + f.amount, 0);
 }
-
-function switchCard() {
-  const on = !SWITCH || String(SWITCH.entries || "on").toLowerCase() !== "off";
-  const known = SWITCH !== null;
-  return `<div class="card ${on ? "mint" : "lemon"} switch-card">
-    <div style="font-size:34px">${on ? "🟢" : "⏸️"}</div>
-    <div class="txt"><b>${on ? "Bots are allowed to trade" : "Paused: no new trades"}</b>
-      <div class="small muted">${on ? "Flip off to stop NEW trades. Open trades keep their safety exits." : "Bots won't open new trades. Open trades still close normally."}
-      ${known ? "" : " (couldn't check right now)"}</div></div>
-    <button class="toggle ${on ? "on" : ""}" id="sw" aria-label="trading switch"></button></div>`;
+function switchOn() {
+  const s = SWITCH || (DATA && DATA.switch);
+  return !s || String(s.entries || "on").toLowerCase() !== "off";
 }
-
+function switchCopy() {
+  const on = switchOn();
+  let p = on ? "Turn off to stop new entries. Open trades keep their exits." : "Bots won't open trades. Open trades still close on their own rules.";
+  if (SWITCH_STATE === "failed") p += " Couldn't check the latest state.";
+  return {on, t: on ? "New trades allowed" : "New trades paused", p};
+}
+function switchPanel() {
+  const c = switchCopy();
+  return `<div class="control ${c.on ? "" : "off"}" id="ctl">
+    <div class="txt"><b id="ctl-t">${c.t}</b><p id="ctl-p">${esc(c.p)}</p></div>
+    <button class="toggle ${c.on ? "on" : ""}" id="sw" role="switch" aria-checked="${c.on}" aria-label="Allow new trades"></button></div>`;
+}
+function updateSwitch() {
+  const ctl = $("#ctl"); if (!ctl) return;
+  const c = switchCopy(), was = ctl.classList.contains("off") ? false : true;
+  ctl.classList.toggle("off", !c.on);
+  $("#sw").classList.toggle("on", c.on); $("#sw").setAttribute("aria-checked", c.on);
+  $("#ctl-t").textContent = c.t; $("#ctl-p").textContent = c.p;
+  if (was !== c.on && moving()) G.fromTo("#ctl .txt", {autoAlpha: .25, x: c.on ? -6 : 6}, {autoAlpha: 1, x: 0, duration: .35, ease: "power2.out"});
+}
 function home() {
   const a = DATA.account, live = a.mode === "LIVE", t = todayChange(), last = a.last_day;
-  const diff = a.balance - a.start, s = DATA.streak;
+  const diff = a.balance - a.start, s = DATA.streak || {};
   const running = DATA.bots.filter(b => b.status === "running" && b.kind !== "research");
-  const streakTxt = !s.type ? "No trades yet" : s.type === "win" ? `${s.n} win${s.n > 1 ? "s" : ""} in a row` : `${s.n} loss${s.n > 1 ? "es" : ""} in a row`;
-  const lastTxt = last ? `Last trading day (${new Date(last.date + "T12:00").toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"})}): <b>${fmt$(last.change, true)}</b>` : "";
+  const streakTxt = !s.type ? "No closed trades yet" : s.type === "win" ? `${s.n} win${s.n > 1 ? "s" : ""} in a row` : `${s.n} loss${s.n > 1 ? "es" : ""} in a row`;
+  const wr = a.total_trades ? Math.round(100 * a.wins / a.total_trades) : 0;
+  const lastIsToday = last && new Date(last.date + "T12:00").toDateString() === new Date().toDateString();
+  const lastTxt = last && !lastIsToday ? `Last trading day, ${esc(new Date(last.date + "T12:00").toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"}))}: <span class="${signCls(last.change)}">${money(last.change, true)}</span>${last.trades ? ` over ${last.trades} trade${last.trades === 1 ? "" : "s"}` : ""}.` : "";
+  const latest = DATA.feed.slice(0, 4);
   return `
-  <div class="card hero">
-    <span class="badge ${live ? "live" : "paper"}">${live ? "💵 LIVE · REAL MONEY" : "🧪 PAPER · PRETEND MONEY"}</span>
-    <div class="label" style="margin-top:34px">${live ? "Real account" : "Practice account"}</div>
-    <div class="big">${fmt$(a.balance)}</div>
-    <span class="chip ${t > 0 ? "up" : t < 0 ? "down" : ""}">${t > 0 ? "📈" : t < 0 ? "📉" : "😴"} Today ${fmt$(t, true)}</span>
-    <span class="chip">${diff >= 0 ? "⬆️" : "⬇️"} ${fmt$(diff, true)} since start</span>
-    <div class="small" style="margin-top:10px;opacity:.95">${lastTxt}</div>
-  </div>
-  ${switchCard()}
-  <div class="card status">
-    <div class="face">${running.length ? "👀" : "😴"}</div>
-    <div><b><span class="pulse"></span>${running.length} bot${running.length === 1 ? "" : "s"} watching the market</b>
-    <div class="small muted">${running.map(b => b.emoji + " " + esc(b.name)).join(" · ") || "Everyone's resting"}</div></div>
-  </div>
-  <div class="grid">
-    <div class="card stat ${s.type === "loss" ? "rose" : "mint"}"><div class="emoji">${s.type === "loss" ? "🧊" : "🔥"}</div><div class="num">${s.n || 0}</div><div class="cap">${streakTxt}</div></div>
-    <div class="card stat sky"><div class="emoji">🎯</div><div class="num">${a.total_trades ? Math.round(100 * a.wins / a.total_trades) : 0}%</div><div class="cap"><span class="term" data-t="win rate">Win rate</span> (${a.wins}/${a.total_trades})</div></div>
-    <div class="card stat lavender"><div class="emoji">🧪</div><div class="num">${DATA.research.tests}</div><div class="cap">Ideas tested · ${DATA.research.passed} passed</div></div>
-    <div class="card stat peach"><div class="emoji">📂</div><div class="num">${a.open}</div><div class="cap">Trades open now</div></div>
-  </div>
-  <div class="card chart"><b>💰 Account balance over time</b><div class="small muted">Dashed line = where we started</div>${chart(a.equity)}</div>
-  <h2>Latest</h2>${DATA.feed.slice(0, 4).map(feedItem).join("")}
-  <button class="btn ghost" onclick="location.hash='#feed'">See everything →</button>`;
+  <section class="acct" aria-label="Account">
+    <div class="acct-head"><span class="badge ${live ? "live" : "paper"}">${live ? "Real money" : "Paper money"}</span><span>${live ? "Live account" : "Practice account"}</span></div>
+    <span class="sr">Balance ${money(a.balance)}</span>
+    <div class="bal" id="bal" aria-hidden="true">${balHTML(a.balance)}</div>
+    <div class="figs">
+      <div class="fig"><span>Today</span><b id="today" class="${signCls(t)}">${money(t, true)}</b></div>
+      <div class="fig"><span>Since start</span><b class="${signCls(diff)}">${money(diff, true)}</b></div>
+    </div>
+    ${lastTxt ? `<p class="lastday">${lastTxt}</p>` : ""}
+    ${chart(a.equity, a.start)}
+  </section>
+  <div class="home-rest">
+    ${switchPanel()}
+    <h2 class="sec">Desk</h2>
+    <ul class="ledger">
+      <li><span class="k">Watching the market</span><span class="v">${running.length} bot${running.length === 1 ? "" : "s"}<small>${esc(running.map(b => plain(b.name)).join(", ") || "None running")}</small></span></li>
+      <li><span class="k">Open trades</span><span class="v">${a.open}</span></li>
+      <li><span class="k">Streak</span><span class="v">${streakTxt}</span></li>
+      <li><span class="k"><span class="term" data-t="win rate">Win rate</span></span><span class="v">${a.total_trades ? wr + "%" : "No trades yet"}${a.total_trades ? `<small>${a.wins} of ${a.total_trades} trades</small>` : ""}</span></li>
+      <li><span class="k">Ideas tested</span><span class="v">${DATA.research.tests}<small>${DATA.research.passed} passed</small></span></li>
+    </ul>
+    <h2 class="sec">Latest <a href="#feed">See all</a></h2>
+    ${latest.length ? `<div class="rows">${latest.map(f => feedItem(f, true)).join("")}</div>` : emptyFeed("all")}
+  </div>`;
+}
+function homeEntrance() {
+  const a = DATA.account, bal = $("#bal"), today = $("#today"), t = todayChange();
+  if (!moving() || !bal) return;
+  const o = {v: a.start}, d = {v: 0};
+  bal.innerHTML = balHTML(o.v); if (today) today.textContent = money(0, true);
+  const tl = G.timeline({defaults: {ease: "power3.out"}, onComplete: () => { bal.innerHTML = balHTML(a.balance); if (today) today.textContent = money(t, true); }});
+  tl.from(".acct-head", {autoAlpha: 0, y: 6, duration: .35})
+    .from(".bal", {autoAlpha: 0, y: 12, duration: .5}, "<.05")
+    .to(o, {v: a.balance, duration: 1.15, onUpdate: () => bal.innerHTML = balHTML(o.v)}, "<")
+    .from(".figs", {autoAlpha: 0, y: 6, duration: .4}, "<.15")
+    .to(d, {v: t, duration: .95, onUpdate: () => today && (today.textContent = money(d.v, true))}, "<");
+  if ($("#rvr")) tl.fromTo("#rvr", {scaleX: 0}, {scaleX: 1, duration: 1.1, ease: "power2.inOut", transformOrigin: "0% 50%"}, "<.05");
+  tl.from(".home-rest", {autoAlpha: 0, y: 10, duration: .5, clearProps: "transform,opacity,visibility"}, "-=.7");
+  track(tl);
 }
 
+/* ---------- feed ---------- */
 function botOf(id) { return DATA.bots.find(b => b.id === id); }
-function feedItem(f) {
-  const b = botOf(f.bot), ico = {win: "🎉", loss: "😕", open: "🎬", halt: "🛑", research: "🧪", promote: "🎓", recap: "📊", hello: "👋", check: "🔍", retire: "👋"}[f.kind] || "•";
-  const amt = f.amount != null && f.kind !== "recap" ? `<div class="amt ${f.amount >= 0 ? "up" : "down"}">${fmt$(f.amount, true)}</div>` : "";
-  return `<div class="card feed-item k-${f.kind}"><div class="ico">${b && (f.kind === "open") ? b.emoji : ico}</div>
-    <div class="body"><div class="when">${f.dateonly ? new Date(f.t).toLocaleDateString([], {weekday: "short"}) : when(f.t)}${b ? " · " + esc(b.name) : ""}</div>
-    <div class="ttl">${esc(f.title.replace(/^\S+\s/, m => /\p{Extended_Pictographic}/u.test(m) ? "" : m))}</div>
-    <div>${termify(esc(f.text))}</div>${f.detail ? `<div class="more">${termify(esc(f.detail))}</div>` : ""}</div>${amt}</div>`;
+function feedItem(f, withDay) {
+  const kind = f.kind === "research" && f.verdict === "pass" ? "promote" : f.kind;
+  const amt = f.amount != null && f.kind !== "recap" ? `<div class="amt ${signCls(f.amount)}">${money(f.amount, true)}</div>` : "";
+  const meta = withDay ? (f.dateonly ? dayKey(f.t) : `${dayKey(f.t)}, ${timeOf(f.t)}`) : (f.dateonly ? "" : timeOf(f.t));
+  return `<div class="row k-${esc(f.kind)}">${glyph(kind)}
+    <div class="body"><div class="ttl">${esc(plain(f.title))}</div>
+    ${f.text ? `<div class="txt">${termify(esc(plain(f.text)))}</div>` : ""}
+    ${f.detail ? `<div class="more">${termify(esc(plain(f.detail)))}</div>` : ""}
+    ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}</div>${amt}</div>`;
+}
+const GROUPS = {all: () => true, trades: f => ["win", "loss", "open", "recap", "halt"].includes(f.kind) && f.bot !== "MEME", research: f => ["research", "promote", "retire"].includes(f.kind), meme: f => f.bot === "MEME"};
+function emptyFeed(k) {
+  return k === "meme" ? `<div class="empty"><b>No memecoin trades yet.</b>The memecoin lab posts here once it starts paper trading.</div>`
+    : `<div class="empty"><b>Nothing here yet.</b>New activity shows up here about 10 minutes after it happens.</div>`;
+}
+function feedList() {
+  const items = DATA.feed.filter(GROUPS[FILTER]);
+  if (!items.length) return emptyFeed(FILTER);
+  let out = "", last = "", open = false;
+  for (const f of items) {
+    const d = dayKey(f.t);
+    if (d !== last) { if (open) out += "</div>"; out += `<h3 class="day">${esc(d)}</h3><div class="rows">`; open = true; last = d; }
+    out += feedItem(f, false);
+  }
+  return out + (open ? "</div>" : "");
 }
 function feed() {
-  const groups = {all: () => true, trades: f => ["win", "loss", "open", "recap", "halt"].includes(f.kind), research: f => ["research", "promote", "retire"].includes(f.kind), meme: f => f.bot === "MEME"};
-  const items = DATA.feed.filter(groups[FILTER]);
-  let out = `<h2>📰 What the bots did</h2><div class="filters">${[["all", "✨ Everything"], ["trades", "💸 Trades"], ["research", "🧪 Experiments"], ["meme", "🐸 Memecoins"]]
-    .map(([k, l]) => `<button class="${FILTER === k ? "sel" : ""}" data-f="${k}">${l}</button>`).join("")}</div>`;
-  let last = "";
-  for (const f of items) { const d = dayKey(f.t); if (d !== last) { out += `<div class="day">${d}</div>`; last = d; } out += feedItem(f); }
-  if (!items.length) out += `<div class="empty"><div class="e">🌱</div>Nothing here yet. Check back soon!</div>`;
-  return out;
+  const opts = [["all", "Everything"], ["trades", "Trades"], ["research", "Experiments"], ["meme", "Memecoins"]];
+  return `<h1 class="page-title">Feed</h1><p class="page-sub">Everything the bots did, newest first.</p>
+  <div class="seg" role="group" aria-label="Filter the feed"><span class="thumb" aria-hidden="true"></span>${opts.map(([k, l]) => `<button type="button" data-f="${k}" aria-pressed="${FILTER === k}">${l}</button>`).join("")}</div>
+  <div id="feedlist">${feedList()}</div>`;
+}
+function placeThumb(animate) {
+  const seg = $(".seg"); if (!seg) return;
+  const btn = seg.querySelector(`[data-f="${FILTER}"]`), th = seg.querySelector(".thumb");
+  th.style.width = btn.offsetWidth + "px";
+  if (animate && moving()) G.to(th, {x: btn.offsetLeft, duration: .45, ease: "back.out(1.3)"});
+  else if (G) G.set(th, {x: btn.offsetLeft}); else th.style.transform = `translateX(${btn.offsetLeft}px)`;
+}
+function bindFeed() {
+  placeThumb(false);
+  $$("[data-f]").forEach(b => b.onclick = () => {
+    if (FILTER === b.dataset.f) return;
+    FILTER = b.dataset.f;
+    $$("[data-f]").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === FILTER));
+    placeThumb(true);
+    $("#feedlist").innerHTML = feedList();
+    if (moving()) track(G.from($$("#feedlist .row, #feedlist .day, #feedlist .empty").slice(0, 14),
+      {autoAlpha: 0, y: 6, duration: .28, stagger: .022, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+  });
+}
+
+/* ---------- bots ---------- */
+function botCard(b) {
+  const pnl = `<div class="rec"><b class="${signCls(b.pnl)}">${money(b.pnl, true)}</b><span>${b.kind === "meme" ? "Paper profit" : "Profit"}</span></div>`;
+  const rec = b.kind === "research"
+    ? `<div class="rec"><b>${b.tests}</b><span>Ideas tested</span></div><div class="rec"><b>${b.passed}</b><span>Passed</span></div>`
+    : `<div class="rec"><b>${b.trades}</b><span>Trades</span></div><div class="rec"><b>${b.wins}${MINUS}${b.losses}</b><span>Won, lost</span></div>${pnl}${b.trades ? `<div class="rec"><b>${fmtR(b.totalR)}</b><span class="term" data-t="r">Total R</span></div>` : ""}`;
+  const state = {running: "Running", retired: "Retired", building: "Being built"}[b.status] || esc(b.status);
+  const ts = b.test_score;
+  const test = ts ? `<div class="note">Screen result: ${ts.trades} past trades, ${ts.win_rate}% won, ${fmtR(ts.avgR)} per trade.</div>` : "";
+  const name = plain(b.name), code = String(b.id).replace(/^FWD:/, "");
+  return `<article class="bot">
+    <div class="bot-head"><div><div class="name">${esc(name)}</div>${code !== name && b.kind === "lab" ? `<div class="code">${esc(code)}</div>` : ""}</div><span class="state ${esc(b.status)}">${state}</span></div>
+    ${b.role ? `<div class="role">${esc(plain(b.role))}</div>` : ""}
+    ${b.desc ? `<p>${termify(esc(plain(b.desc)))}</p>` : ""}
+    ${b.status_note ? `<div class="note">${termify(esc(plain(b.status_note)))}</div>` : ""}${test}
+    <div class="recs">${rec}</div></article>`;
 }
 function bots() {
-  const card = b => {
-    const rec = b.kind === "research"
-      ? `<div><b>${b.tests}</b>ideas tested</div><div><b>${b.passed}</b>passed ✅</div>`
-      : `<div><b>${b.trades}</b>trades</div><div><b>${b.wins}–${b.losses}</b>wins–losses</div><div><b style="color:${b.pnl >= 0 ? "var(--green)" : "var(--red)"}">${fmt$(b.pnl, true)}</b>${b.kind === "meme" ? "pretend profit" : "profit"}</div>${b.trades ? `<div><b>${b.totalR > 0 ? "+" : ""}${b.totalR}R</b><span class="term" data-t="r">total R</span></div>` : ""}`;
-    const pill = {running: "🟢 Working", retired: "💤 Retired", building: "🛠️ Being built"}[b.status] || b.status;
-    const test = b.test_score ? `<div class="more">Practice test: ${b.test_score.trades} old-price trades, ${b.test_score.win_rate}% wins, ${b.test_score.avgR > 0 ? "+" : ""}${b.test_score.avgR}R per trade.</div>` : "";
-    return `<div class="card ${b.color} ${b.status === "retired" ? "retired-card" : ""}"><div class="bot"><div class="avatar">${b.emoji}</div><div>
-      <div class="name">${esc(b.name)}</div><div class="role">${esc(b.role)}</div><span class="pill ${b.status}">${pill}</span></div></div>
-      <p style="margin:12px 0 0">${termify(esc(b.desc))}</p>${b.status_note ? `<div class="more">${esc(b.status_note)}</div>` : ""}${test}
-      <div class="record">${rec}</div></div>`;
-  };
-  return `<h2>🤖 Meet the team</h2>` + DATA.bots.map(card).join("");
+  const active = DATA.bots.filter(b => b.status !== "retired"), retired = DATA.bots.filter(b => b.status === "retired");
+  return `<h1 class="page-title">Bots</h1><p class="page-sub">What's running, what's being tested, and what's retired.</p>
+    <div>${active.map(botCard).join("")}</div>
+    ${retired.length ? `<h2 class="sec">Retired</h2><div class="bots-retired">${retired.map(botCard).join("")}</div>` : ""}`;
 }
+
+/* ---------- learn ---------- */
 function learn() {
-  return `<h2>📚 Words, made easy</h2><div class="card lavender"><dl class="gloss">${GLOSS.map(([w, e, d]) => `<dt>${e} ${w[0].toUpperCase() + w.slice(1)}</dt><dd>${d}</dd>`).join("")}</dl></div>
-  <div class="card mint"><b>🧠 How the desk works</b><ol class="steps">
-   <li>🧪 Professor Lab tests ideas on old prices every hour.</li><li>🎓 Good ones graduate to the live lab and make tiny practice trades.</li>
-   <li>📊 If they keep winning for 30+ trades, they get bigger. If not, they retire.</li><li>💵 Real money only after you say so, and after lots of proof.</li></ol></div>
-  <div class="card sky"><b>👆 Tip</b><p style="margin:6px 0 0">Tap any <span class="term" data-t="stop loss">underlined word</span> to see what it means.</p></div>
-  <button class="btn ghost" id="settings">⚙️ Settings (switch key)</button>
-  <p class="small muted" style="text-align:center">Desk Buddy is read-only. It can't buy, sell or move money.</p>`;
+  return `<h1 class="page-title">Learn</h1><p class="page-sub">Tap any dotted word in the app, like <span class="term" data-t="stop loss">stop loss</span>, to see what it means.</p>
+  <dl class="gloss">${GLOSS.map(([w, d]) => `<div><dt>${esc(w[0].toUpperCase() + w.slice(1))}</dt><dd>${esc(d)}</dd></div>`).join("")}</dl>
+  <h2 class="sec">How the desk works</h2>
+  <ol class="steps">
+    <li>Research tests new ideas on past prices every hour.</li>
+    <li>Ideas that pass move to the lab and trade the demo account with tiny bets.</li>
+    <li>Lab bots that lose too much, or show no edge after 30 trades, retire on their own.</li>
+    <li>Real money needs your explicit go-ahead. This app can't switch to it.</li>
+  </ol>
+  <button class="linkrow" id="settings" type="button"><span>Settings</span>${CHEV}</button>
+  <p class="foot">Desk Buddy is read-only. It can't buy, sell or move money.</p>`;
 }
 
-function render() {
-  const tab = (location.hash || "#home").slice(1);
-  document.querySelectorAll(".tabs a").forEach(a => a.classList.toggle("sel", a.dataset.tab === tab));
+/* ---------- lock ---------- */
+function lockScreen() {
+  if (!ENVELOPE) return `<div class="lockwrap"><div class="lockico">${LOCK}</div>
+    <h1>Can't reach the desk</h1><p>No connection, and no saved copy on this phone yet. Connect to the internet and try again.</p>
+    <button class="btn" id="retry" type="button">Try again</button></div>`;
+  return `<div class="lockwrap"><div class="lockico">${LOCK}</div>
+    <h1>Desk Buddy is locked</h1><p>Enter your passcode to see the desk.</p>
+    <label class="sr" for="code">Passcode</label>
+    <input id="code" class="field" type="text" inputmode="text" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Passcode" enterkeyhint="go">
+    <p id="lockerr" class="err" role="alert"></p>
+    <button class="btn" id="unlock" type="button">Unlock</button>
+    <p class="fine">Stays unlocked on this phone until you lock it in Settings.</p></div>`;
+}
+function bindLock() {
+  const retry = $("#retry"); if (retry) { retry.onclick = () => { retry.disabled = true; retry.textContent = "Trying"; load(); }; return; }
+  const go = async () => {
+    const btn = $("#unlock"), err = $("#lockerr"), code = $("#code");
+    if (!code.value.trim()) { err.textContent = "Type the passcode first."; return; }
+    btn.disabled = true; btn.textContent = "Unlocking…"; err.textContent = "";
+    try { await tryUnlock(code.value); }
+    catch (e) {
+      err.textContent = "That passcode didn't work. Check the spelling and try again.";
+      btn.disabled = false; btn.textContent = "Unlock";
+      if (moving()) G.fromTo(code, {x: 0}, {keyframes: {x: [0, -8, 7, -5, 3, 0]}, duration: .42, ease: "power1.out"});
+      code.select();
+    }
+  };
+  $("#unlock").onclick = go;
+  $("#code").onkeydown = e => { if (e.key === "Enter") go(); };
+  setTimeout(() => { const c = $("#code"); if (c) c.focus(); }, 250);
+}
+
+/* ---------- render + transitions ---------- */
+function render(opts = {}) {
+  const view = $("#view");
+  const tab = TABS.includes((location.hash || "#home").slice(1)) ? (location.hash || "#home").slice(1) : "home";
+  $$(".tabs a").forEach(a => a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.body.classList.toggle("locked", !UNLOCKED);
-  if (!UNLOCKED) {
-    $("#fresh").textContent = ENVELOPE ? "🔒 locked" : "couldn't load";
-    $("#view").innerHTML = lockScreen();
-    const go = async () => {
-      const btn = $("#unlock"), err = $("#lockerr");
-      btn.disabled = true; btn.textContent = "Checking…";
-      try { await tryUnlock($("#code").value); }
-      catch (e) { err.textContent = "That code didn't work. Try again?"; btn.disabled = false; btn.textContent = "Unlock"; }
-    };
-    $("#unlock").onclick = go;
-    $("#code").onkeydown = e => { if (e.key === "Enter") go(); };
-    setTimeout(() => { const c = $("#code"); if (c) c.focus(); }, 200);
-    return;
-  }
-  if (!DATA) { $("#view").innerHTML = `<div class="empty"><div class="e">🚀</div>Loading your desk…</div>`; return; }
-  $("#view").innerHTML = ({home, feed, bots, learn}[tab] || home)();
-  document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { FILTER = b.dataset.f; render(); });
-  const sw = $("#sw"); if (sw) sw.onclick = flip;
-  const st = $("#settings"); if (st) st.onclick = settings;
+  document.body.classList.toggle("live", !!(UNLOCKED && DATA && DATA.account && DATA.account.mode === "LIVE"));
+  const paint = () => {
+    killView();
+    if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; return; }
+    view.innerHTML = ({home, feed, bots, learn}[tab])();
+    CUR_TAB = tab;
+    if (tab === "home") { bindChart(); const sw = $("#sw"); if (sw) sw.onclick = flip; if (ENTRANCE) { ENTRANCE = false; homeEntrance(); } }
+    if (tab === "feed") bindFeed();
+    const st = $("#settings"); if (st) st.onclick = () => settings();
+  };
+  if (!moving() || !view.childElementCount || !(opts.dir || opts.fade)) { paint(); return; }
+  G.killTweensOf(view);
+  const dx = opts.dir ? 14 * Math.sign(opts.dir) : 0, dy = opts.fade ? 8 : 0;
+  G.to(view, {autoAlpha: 0, x: -dx, y: -dy / 2, duration: .14, ease: "power1.in", onComplete: () => {
+    paint();
+    const skipIn = opts.fade && UNLOCKED && CUR_TAB === "home" && VIEW_TWEENS.length; // entrance timeline handles it
+    if (skipIn) G.set(view, {autoAlpha: 1, x: 0, y: 0, clearProps: "transform,opacity,visibility"});
+    else G.fromTo(view, {autoAlpha: 0, x: dx, y: dy}, {autoAlpha: 1, x: 0, y: 0, duration: .3, ease: "power3.out", clearProps: "transform,opacity,visibility"});
+  }});
 }
 
+/* ---------- sheets ---------- */
 function sheet(html) {
-  const bg = document.createElement("div"); bg.className = "sheet-bg"; bg.innerHTML = `<div class="sheet">${html}</div>`;
-  bg.onclick = e => { if (e.target === bg) bg.remove(); }; document.body.appendChild(bg); return bg;
+  const bg = document.createElement("div"); bg.className = "sheet-bg";
+  bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grab" aria-hidden="true"></div>${html}</div>`;
+  const panel = bg.querySelector(".sheet");
+  const prev = document.activeElement;
+  bg.close = () => new Promise(res => {
+    document.removeEventListener("keydown", onKey);
+    const done = () => { bg.remove(); if (prev && prev.focus) prev.focus(); res(); };
+    if (!moving()) return done();
+    G.to(panel, {yPercent: 100, duration: .24, ease: "power2.in"});
+    G.to(bg, {autoAlpha: 0, duration: .24, onComplete: done});
+  });
+  const onKey = e => { if (e.key === "Escape") bg.close(); };
+  document.addEventListener("keydown", onKey);
+  bg.onclick = e => { if (e.target === bg) bg.close(); };
+  document.body.appendChild(bg);
+  if (moving()) { G.from(bg, {autoAlpha: 0, duration: .22}); G.from(panel, {yPercent: 100, duration: .42, ease: "power3.out"}); }
+  setTimeout(() => { const f = panel.querySelector("button"); if (f) f.focus({preventScroll: true}); }, 50);
+  return bg;
 }
-function settings() {
+function settings(note) {
   const has = !!localStorage.getItem(TOKEN_KEY);
-  const bg = sheet(`<h2 style="margin-top:0">⚙️ Settings</h2>
-    <button class="btn red" id="locknow">🔒 Lock this phone</button>
-    <p class="small muted">Hides the desk on this phone until the secret words are typed again.</p>
-    <hr style="border:0;border-top:1px solid #E2DDF2;margin:18px 0">
-    <b>Switch key</b>
-    <p>The on/off switch needs a key so only you can flip it. It's saved only on this phone.</p>
-    <p class="small muted">GitHub → Settings → Developer settings → Fine-grained tokens → Generate. Repository access: <b>only ${REPO}</b>. Permission: <b>Contents: Read and write</b>. Nothing else.</p>
-    <input id="tok" type="password" autocomplete="off" placeholder="${has ? "Key saved ✅ (paste to replace)" : "Paste key here"}">
-    <button class="btn" id="save">Save key</button>${has ? `<button class="btn ghost" id="forget">Forget key</button>` : ""}
-    <button class="btn ghost" id="close">Close</button>`);
-  bg.querySelector("#locknow").onclick = () => { bg.remove(); lockApp(); };
-  bg.querySelector("#save").onclick = () => { const v = bg.querySelector("#tok").value.trim(); if (v) localStorage.setItem(TOKEN_KEY, v); bg.remove(); loadSwitch(); };
-  const fg = bg.querySelector("#forget"); if (fg) fg.onclick = () => { localStorage.removeItem(TOKEN_KEY); bg.remove(); };
-  bg.querySelector("#close").onclick = () => bg.remove();
+  const bg = sheet(`<h2>Settings</h2>
+    ${note ? `<p>${esc(note)}</p>` : ""}
+    <button class="btn danger" id="locknow" type="button">Lock Desk Buddy</button>
+    <p class="small muted">Hides the desk on this phone until the passcode is entered again.</p>
+    <hr>
+    <h2 style="font-size:1.125rem">Switch key</h2>
+    <p>The switch needs a GitHub key so only you can flip it. The key is stored on this phone only.</p>
+    <ol class="steps-small">
+      <li>GitHub, Settings, Developer settings, Fine-grained tokens, Generate new token.</li>
+      <li>Repository access: only <b>${REPO}</b>.</li>
+      <li>Permissions: <b>Contents, read and write</b>. Nothing else.</li>
+    </ol>
+    <label class="sr" for="tok">Switch key</label>
+    <input id="tok" class="field" type="password" autocomplete="off" placeholder="${has ? "Key saved. Paste a new one to replace it." : "Paste key"}">
+    <button class="btn" id="save" type="button">Save key</button>${has ? `<button class="btn quiet" id="forget" type="button">Remove key</button>` : ""}
+    <button class="btn outline" id="close" type="button">Close</button>`);
+  bg.querySelector("#locknow").onclick = async () => { await bg.close(); lockApp(); };
+  bg.querySelector("#save").onclick = async () => {
+    const v = bg.querySelector("#tok").value.trim();
+    if (!v) { bg.querySelector("#tok").focus(); return; }
+    localStorage.setItem(TOKEN_KEY, v); await bg.close(); loadSwitch();
+  };
+  const fg = bg.querySelector("#forget"); if (fg) fg.onclick = async () => { localStorage.removeItem(TOKEN_KEY); await bg.close(); };
+  bg.querySelector("#close").onclick = () => bg.close();
 }
 function flip() {
   const tok = localStorage.getItem(TOKEN_KEY);
-  if (!tok) return settings();
-  const on = !SWITCH || String(SWITCH.entries || "on").toLowerCase() !== "off";
+  if (!tok) return settings("Add a switch key below to use the switch.");
+  const on = switchOn();
   const bg = sheet(on
-    ? `<h2 style="margin-top:0">⏸️ Pause new trades?</h2><p>Bots stop opening <b>new</b> trades. Trades already open keep their safety exits and close normally. Your PC picks this up within about 15 minutes.</p><button class="btn red" id="yes">Pause new trades</button><button class="btn ghost" id="no">Cancel</button>`
-    : `<h2 style="margin-top:0">▶️ Let bots trade again?</h2><p>Bots can open new trades again (all the normal safety rules still apply). This never switches to real money.</p><button class="btn" id="yes">Turn back on</button><button class="btn ghost" id="no">Cancel</button>`);
-  bg.querySelector("#no").onclick = () => bg.remove();
-  bg.querySelector("#yes").onclick = async () => {
-    bg.querySelector("#yes").textContent = "Saving…";
-    try { await writeSwitch(tok, on ? "off" : "on"); bg.remove(); await loadSwitch(); }
-    catch (e) { bg.querySelector(".sheet").insertAdjacentHTML("beforeend", `<p style="color:var(--red)">Couldn't save (${esc(e.message)}). Check the key in Settings.</p>`); }
+    ? `<h2>Pause new trades?</h2><p>Bots stop opening <b>new</b> trades. Trades already open keep their stop loss and target and close normally. Your PC picks this up within about 15 minutes.</p><button class="btn" id="yes" type="button">Pause new trades</button><button class="btn quiet" id="no" type="button">Cancel</button>`
+    : `<h2>Allow new trades again?</h2><p>Bots can open new trades under all the usual safety rules. This never switches to real money.</p><button class="btn" id="yes" type="button">Allow new trades</button><button class="btn quiet" id="no" type="button">Cancel</button>`);
+  bg.querySelector("#no").onclick = () => bg.close();
+  const yes = bg.querySelector("#yes");
+  yes.onclick = async () => {
+    yes.disabled = true; yes.textContent = "Saving…";
+    const old = bg.querySelector(".err"); if (old) old.remove();
+    try { await writeSwitch(tok, on ? "off" : "on"); await bg.close(); await loadSwitch(); }
+    catch (e) {
+      yes.disabled = false; yes.textContent = on ? "Pause new trades" : "Allow new trades";
+      bg.querySelector(".sheet").insertAdjacentHTML("beforeend", `<p class="err" role="alert">${esc(e.message)}</p>`);
+    }
   };
 }
 async function writeSwitch(tok, entries) {
   const url = `https://api.github.com/repos/${REPO}/contents/${SWITCH_PATH}`, h = {Authorization: "Bearer " + tok, Accept: "application/vnd.github+json"};
-  const cur = await fetch(url, {headers: h, cache: "no-store"});
+  let cur;
+  try { cur = await fetch(url, {headers: h, cache: "no-store"}); }
+  catch (e) { throw new Error("Couldn't save: no connection. Try again when you're online."); }
   const sha = cur.ok ? (await cur.json()).sha : undefined;
   const body = {entries, changed_utc: new Date().toISOString(), by: "Desk Buddy app",
     note: "entries=off pauses NEW entries only. Never closes trades, never changes paper/live, never clears HALT_PAPER."};
   const r = await fetch(url, {method: "PUT", headers: h, body: JSON.stringify({message: `switch: entries ${entries}`, content: btoa(JSON.stringify(body, null, 2) + "\n"), sha})});
-  if (!r.ok) throw new Error("GitHub said " + r.status);
+  if (!r.ok) {
+    const why = r.status === 401 ? "GitHub rejected the key. Paste a fresh one in Settings."
+      : r.status === 403 || r.status === 404 ? `The key can't write to ${REPO}. Give it Contents read and write on that repo.`
+      : `GitHub returned ${r.status}. Try again in a minute.`;
+    throw new Error("Couldn't save. " + why);
+  }
 }
 
-window.addEventListener("hashchange", () => { render(); scrollTo(0, 0); });
+/* ---------- boot ---------- */
+window.addEventListener("hashchange", () => {
+  const next = (location.hash || "#home").slice(1), dir = TABS.indexOf(next) - TABS.indexOf(CUR_TAB);
+  $("#tip").hidden = true;
+  render({dir: CUR_TAB && dir ? dir : 0, fade: !dir});
+  scrollTo(0, 0);
+});
+$("#gear").onclick = () => settings();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 load(); setInterval(load, 5 * 60 * 1000);
+setInterval(() => { if (UNLOCKED) setFresh(); }, 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
