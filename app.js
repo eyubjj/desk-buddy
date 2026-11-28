@@ -31,7 +31,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 // strip emoji that older data or builder text may still carry; the UI uses monochrome glyphs only
-const plain = s => String(s ?? "").replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}️‍⃣〰]/gu, "").replace(/\s{2,}/g, " ").replace(/^[\s:,.-]+/, "").trim();
+const plain = s => String(s ?? "").replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}\u{3030}]/gu, "").replace(/\s{2,}/g, " ").replace(/^[\s:,.-]+/, "").trim();
 const MINUS = "−";
 function money(v, sign) {
   v = Number(v) || 0;
@@ -51,14 +51,22 @@ function ago(t) {
   if (s < 86400) return Math.round(s / 3600) + " h ago";
   const d = Math.round(s / 86400); return d + (d === 1 ? " day ago" : " days ago");
 }
-const timeOf = t => new Date(t).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
-const shortDate = t => new Date(t).toLocaleDateString([], {month: "short", day: "numeric"});
-function dayKey(t) {
-  const d = new Date(t), today = new Date(), y = new Date(); y.setDate(today.getDate() - 1);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], {weekday: "long", month: "short", day: "numeric"});
+/* Desk clock: every calendar day and time in the app is Pacific time (America/Los_Angeles), the same
+   trading day build.py uses for day recaps and account.last_day. One rule, one helper. */
+const DESK_TZ = "America/Los_Angeles";
+const DAY_FMT = new Intl.DateTimeFormat("en-CA", {timeZone: DESK_TZ, year: "numeric", month: "2-digit", day: "2-digit"});
+const deskDay = t => DAY_FMT.format(t instanceof Date ? t : new Date(t));          // "YYYY-MM-DD" in Pacific time
+const dayNoon = d => new Date(d + "T20:00:00Z");                                     // a desk-day key as an instant inside that day
+const shiftDay = (d, n) => deskDay(new Date(dayNoon(d).getTime() + n * 86400000));
+const timeOf = t => new Date(t).toLocaleTimeString("en-US", {timeZone: DESK_TZ, hour: "numeric", minute: "2-digit"});
+const shortDate = t => new Date(t).toLocaleDateString("en-US", {timeZone: DESK_TZ, month: "short", day: "numeric"});
+function dayLabel(d, opts) {                                                         // d = "YYYY-MM-DD" desk day
+  const today = deskDay(new Date());
+  if (d === today) return "Today";
+  if (d === shiftDay(today, -1)) return "Yesterday";
+  return dayNoon(d).toLocaleDateString("en-US", Object.assign({timeZone: DESK_TZ, month: "short", day: "numeric"}, opts));
 }
+const dayKey = t => dayLabel(deskDay(t), {weekday: "long"});
 function termify(html) {
   return html.replace(/\b(stop loss|profit target|win rate|spread|paper trade|safety brake|backtest|drawdown|edge|pip)\b/gi,
     m => `<span class="term" data-t="${esc(m.toLowerCase())}">${m}</span>`)
@@ -162,6 +170,7 @@ async function load() {
   try {
     const r = await fetch("data.json?t=" + Date.now(), {cache: "no-store"});
     if (!r.ok) throw new Error("data " + r.status);
+    if (r.headers.get("X-Desk-Offline")) offline = true;   // service worker served the cached ciphertext
     ENVELOPE = await r.json();
     if (!ENVELOPE || !ENVELOPE.ct) throw new Error("bad envelope");
   } catch (e) {
@@ -296,8 +305,8 @@ function bindChart() {
 
 /* ---------- home ---------- */
 function todayChange() {
-  const today = new Date().toDateString();
-  return DATA.feed.filter(f => (f.kind === "win" || f.kind === "loss") && f.bot !== "MEME" && f.amount != null && new Date(f.t).toDateString() === today)
+  const today = deskDay(new Date());
+  return DATA.feed.filter(f => (f.kind === "win" || f.kind === "loss") && f.bot !== "MEME" && f.amount != null && deskDay(f.t) === today)
     .reduce((a, f) => a + f.amount, 0);
 }
 function switchOn() {
@@ -322,7 +331,7 @@ function updateSwitch() {
   ctl.classList.toggle("off", !c.on);
   $("#sw").classList.toggle("on", c.on); $("#sw").setAttribute("aria-checked", c.on);
   $("#ctl-t").textContent = c.t; $("#ctl-p").textContent = c.p;
-  if (was !== c.on && moving()) G.fromTo("#ctl .txt", {autoAlpha: .25, x: c.on ? -6 : 6}, {autoAlpha: 1, x: 0, duration: .35, ease: "power2.out"});
+  if (was !== c.on && moving()) track(G.fromTo("#ctl .txt", {autoAlpha: .25, x: c.on ? -6 : 6}, {autoAlpha: 1, x: 0, duration: .35, ease: "power2.out"}));
 }
 function home() {
   const a = DATA.account, live = a.mode === "LIVE", t = todayChange(), last = a.last_day;
@@ -330,8 +339,8 @@ function home() {
   const running = DATA.bots.filter(b => b.status === "running" && b.kind !== "research");
   const streakTxt = !s.type ? "No closed trades yet" : s.type === "win" ? `${s.n} win${s.n > 1 ? "s" : ""} in a row` : `${s.n} loss${s.n > 1 ? "es" : ""} in a row`;
   const wr = a.total_trades ? Math.round(100 * a.wins / a.total_trades) : 0;
-  const lastIsToday = last && new Date(last.date + "T12:00").toDateString() === new Date().toDateString();
-  const lastTxt = last && !lastIsToday ? `Last trading day, ${esc(new Date(last.date + "T12:00").toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"}))}: <span class="${signCls(last.change)}">${money(last.change, true)}</span>${last.trades ? ` over ${last.trades} trade${last.trades === 1 ? "" : "s"}` : ""}.` : "";
+  const lastIsToday = last && last.date === deskDay(new Date());
+  const lastTxt = last && !lastIsToday ? `Last trading day, ${esc(dayLabel(last.date, {weekday: "short"}))}: <span class="${signCls(last.change)}">${money(last.change, true)}</span>${last.trades ? ` over ${last.trades} trade${last.trades === 1 ? "" : "s"}` : ""}.` : "";
   const latest = DATA.feed.slice(0, 4);
   return `
   <section class="acct" aria-label="Account">
@@ -469,7 +478,7 @@ function learn() {
     <li>Real money needs your explicit go-ahead. This app can't switch to it.</li>
   </ol>
   <button class="linkrow" id="settings" type="button"><span>Settings</span>${CHEV}</button>
-  <p class="foot">Desk Buddy is read-only. It can't buy, sell or move money.</p>`;
+  <p class="foot">Desk Buddy is read-only. It can't buy, sell or move money.<br>Days and times are Pacific time, the desk's clock.</p>`;
 }
 
 /* ---------- skeleton (shown while the saved key decrypts the desk) ---------- */
@@ -556,21 +565,34 @@ function render(opts = {}) {
   }});
 }
 
-/* ---------- sheets ---------- */
+/* ---------- sheets (dialog: focus trapped, page behind is inert, Escape closes) ---------- */
+const focusables = root => Array.from(root.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'));
+function setInert(on) { [".top", "#view", ".tabs"].forEach(s => { const el = $(s); if (el) el.inert = on; }); }
 function sheet(html) {
   const bg = document.createElement("div"); bg.className = "sheet-bg";
   bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-t"><div class="grab" aria-hidden="true"></div>${html}</div>`;
   const panel = bg.querySelector(".sheet");
   const prev = document.activeElement;
   bg.close = () => new Promise(res => {
+    if (bg._closing) return res();
+    bg._closing = true;
     document.removeEventListener("keydown", onKey);
+    setInert(false);
     const done = () => { bg.remove(); if (prev && prev.focus) prev.focus(); res(); };
     if (!moving()) return done();
     G.to(panel, {yPercent: 100, duration: .24, ease: "power2.in"});
     G.to(bg, {autoAlpha: 0, duration: .24, onComplete: done});
   });
-  const onKey = e => { if (e.key === "Escape") bg.close(); };
+  const onKey = e => {
+    if (e.key === "Escape") { e.preventDefault(); bg.close(); return; }
+    if (e.key !== "Tab") return;                     // keep focus inside the sheet
+    const f = focusables(panel); if (!f.length) return;
+    const first = f[0], last = f[f.length - 1], inside = panel.contains(document.activeElement);
+    if (e.shiftKey && (document.activeElement === first || !inside)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (document.activeElement === last || !inside)) { e.preventDefault(); first.focus(); }
+  };
   document.addEventListener("keydown", onKey);
+  setInert(true);
   bg.onclick = e => { if (e.target === bg) bg.close(); };
   document.body.appendChild(bg);
   if (moving()) { G.from(bg, {autoAlpha: 0, duration: .22}); G.from(panel, {yPercent: 100, duration: .42, ease: "power3.out"}); }
