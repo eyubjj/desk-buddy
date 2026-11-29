@@ -75,7 +75,11 @@ if (G) {
 const moving = () => !!G && !REDUCED;
 let VIEW_TWEENS = [];
 const track = t => (VIEW_TWEENS.push(t), t);
-function killView() { VIEW_TWEENS.forEach(t => t.kill()); VIEW_TWEENS = []; }
+function killView() {
+  VIEW_TWEENS.forEach(t => t.kill()); VIEW_TWEENS = [];
+  if (REVEAL_IO) { REVEAL_IO.disconnect(); REVEAL_IO = null; }
+}
+let REVEAL_IO = null;
 
 /* ---------- term tips ---------- */
 document.addEventListener("click", e => {
@@ -255,7 +259,9 @@ const price = v => v == null ? "—" : "$" + Number(v).toLocaleString("en-US", {
 const dateShort = d => d ? dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK_TZ, month: "short", day: "numeric"}) : "";
 const dateLong = d => d ? dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK_TZ, month: "short", day: "numeric", year: "numeric"}) : "";
 const VERDICT = {watch: ["Watch", "Keep an eye on it."], study: ["Study", "Read more before deciding."], pass: ["Pass", "Not worth more time now."]};
-const verdictTag = v => `<span class="vd ${v ? "vd-" + esc(v) : "vd-none"}">${v ? VERDICT[v][0] : "No verdict yet"}</span>`;
+// verdict tags share the research tones (study = strong, watch = mixed, pass = weak); the word is always shown
+const VD_TONE = {study: "tc-strong", watch: "tc-mixed", pass: "tc-weak"};
+const verdictTag = (v, plainTone) => `<span class="vd ${v ? "vd-" + esc(v) : "vd-none"}${v && !plainTone && VD_TONE[v] ? " tinted " + VD_TONE[v] : ""}">${v ? VERDICT[v][0] : "No verdict yet"}</span>`;
 // inline markdown for note text: escape first, then bold, code and UNVERIFIED marks. No links are ever made from note text.
 const md = s => esc(plain(s)).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")
   .replace(/\bUNVERIFIED\b/g, '<span class="unv">Unverified</span>');
@@ -274,6 +280,56 @@ function nextScan() {
 }
 const notAdvice = `<p class="foot">Research notes, not advice. You make every money decision.</p>`;
 
+/* ---------- sections: every screen is a list of named sections, each with a short header and a one-line subtitle.
+   orient() turns them into sticky jump chips, the top-bar subtitle and the menu's section rows. ---------- */
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+function blk(tab, title, sub, body, o = {}) {
+  const id = `s-${tab}-${o.id || slug(title)}`;
+  const head = o.bare ? "" : `<header class="blk-h ent"><h2 id="${id}-h" tabindex="-1">${esc(title)}${o.count != null ? `<span class="blk-n num">${esc(o.count)}</span>` : ""}</h2>${sub ? `<p class="blk-sub">${sub}</p>` : ""}</header>`;
+  return `<section class="blk" id="${id}" data-sec="${esc(title)}" data-chip="${esc(o.chip || title)}"${o.count != null ? ` data-count="${esc(o.count)}"` : ""}${o.bare ? "" : ` aria-labelledby="${id}-h"`}>${head}${body}</section>`;
+}
+/* long text: clamp to a few lines with a "More" control; optional extra detail stays hidden behind the same control */
+let XID = 0;
+function expand(lead, extra, o = {}) {
+  const c = lead ? "c" + (++XID) : "", x = extra ? "x" + (++XID) : "";
+  if (!lead && !extra) return "";
+  const more = o.more || "More";
+  return `${lead ? `<p class="clamp l${o.lines || 2}${o.cls ? " " + o.cls : ""}" id="${c}">${lead}</p>` : ""}${extra ? `<div class="xbody" id="${x}" hidden>${extra}</div>` : ""}<button class="morebtn" type="button" aria-expanded="false" aria-controls="${[c, x].filter(Boolean).join(" ")}" data-more="${esc(more)}"${c ? ` data-c="${c}"` : ""}${x ? ` data-x="${x}"` : ""}${extra ? "" : " hidden"}>${esc(more)}</button>`;
+}
+function fitMore() {                                            // show "More" only where the clamp actually cuts text
+  $$("#view .morebtn[data-c]:not([data-x])").forEach(b => {
+    const c = document.getElementById(b.dataset.c);
+    if (c && !c.classList.contains("open")) b.hidden = !(c.scrollHeight > c.clientHeight + 2);
+  });
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest(".morebtn"); if (!b) return;
+  const open = b.getAttribute("aria-expanded") !== "true";
+  b.setAttribute("aria-expanded", open);
+  b.textContent = open ? "Less" : b.dataset.more || "More";
+  const c = b.dataset.c && document.getElementById(b.dataset.c), x = b.dataset.x && document.getElementById(b.dataset.x);
+  if (c) c.classList.toggle("open", open);
+  if (x) {
+    x.hidden = !open;
+    if (open && moving()) track(G.fromTo(x, {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .26, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+  }
+});
+window.addEventListener("resize", () => { if (UNLOCKED) fitMore(); });
+
+/* ---------- research colour language: Strong / Mixed / Weak research. Colour is never the only cue: every tag
+   carries its word and a three-step meter. Research ranking, not trade signals. ---------- */
+const TIERS = [[60, "strong", "Strong"], [30, "mixed", "Mixed"], [-Infinity, "weak", "Weak"]];
+const tierOf = s => TIERS.find(t => (Number(s) || 0) >= t[0]);
+const STEPS = {strong: 3, mixed: 2, weak: 1};
+const METER = n => `<svg class="meter" viewBox="0 0 14 12" aria-hidden="true">${[0, 1, 2].map(i => `<rect x="${i * 5}" y="${8 - i * 3}" width="3.4" height="${4 + i * 3}" rx="1"${i < n ? ' class="on"' : ""}/>`).join("")}</svg>`;
+function tierTag(score) { const [, k, w] = tierOf(score); return `<span class="tier tc-${k}">${METER(STEPS[k])}${w}<span class="sr"> research</span></span>`; }
+const TIER_LEGEND = `<ul class="tlegend" aria-label="Score bands">
+  <li class="tc-strong">${METER(3)}<b>Strong research</b><span class="num">60 and up</span></li>
+  <li class="tc-mixed">${METER(2)}<b>Mixed research</b><span class="num">30 to 59</span></li>
+  <li class="tc-weak">${METER(1)}<b>Weak research</b><span class="num">under 30</span></li></ul>`;
+// scorecard: excess vs SPY in the same three tones, always with its sign; within 1 point counts as even
+const xsTier = v => v == null || isNaN(v) ? "" : v >= 1 ? "tc-strong" : v <= -1 ? "tc-weak" : "tc-mixed";
+
 /* ---------- Today: daily leads ---------- */
 const DISP = {queue: "Queued for a note", covered: "Already has a note", ignore: "Noted, no action", other: ""};
 function leadItem(it, id) {
@@ -282,12 +338,12 @@ function leadItem(it, id) {
     it.lag !== null && it.lag !== undefined && it.lag !== "" ? (String(it.lag) === "0" ? "same day" : esc(it.lag) + (/^\d+$/.test(String(it.lag)) ? (it.lag === "1" ? " day late" : " days late") : "")) : ""].filter(Boolean);
   const disp = it.disp_key ? DISP[it.disp_key] || plain(it.disposition) : (it.disposition ? plain(it.disposition) : "");
   const m = url ? mediaOf(it.url, url) : {}, mono = monoOf(it.source || hostOf(url), url);
+  // card hierarchy: bold topic, a two-line summary, then the why / check / notes behind one "More"
+  const extra = [it.why ? `<p class="lead-why">${md(it.why)}</p>` : "", it.verify ? `<p class="lead-check"><span>Check</span>${md(it.verify)}</p>` : "",
+    ...(it.notes || []).map(n => `<p class="lead-note">${md(n)}</p>`)].join("");
   return `<article class="lead ent${url ? " card" : ""}"${id ? ` id="${esc(id)}"` : ""}>
-    <div class="lead-top"><span class="tk">${esc(plain(it.topic))}</span>${disp ? `<span class="disp d-${esc(it.disp_key || "other")}">${esc(disp)}</span>` : ""}</div>
-    <div class="nc-row"><div class="nc-body">${it.what ? `<p class="lead-what">${md(it.what)}</p>` : ""}
-    ${it.why ? `<p class="lead-why">${md(it.why)}</p>` : ""}</div>${url && httpsOnly(m.img) ? thumbHTML(m, mono, "t-sq") : ""}</div>
-    ${it.verify ? `<p class="lead-check"><span>Check</span>${md(it.verify)}</p>` : ""}
-    ${(it.notes || []).map(n => `<p class="lead-note">${md(n)}</p>`).join("")}
+    <div class="lead-top"><h3 class="tk">${esc(plain(it.topic))}</h3>${disp ? `<span class="disp d-${esc(it.disp_key || "other")}">${esc(disp)}</span>` : ""}</div>
+    <div class="nc-row"><div class="nc-body">${expand(it.what ? md(it.what) : "", extra, {cls: "lead-what"})}</div>${url && httpsOnly(m.img) ? thumbHTML(m, mono, "t-sq") : ""}</div>
     <div class="lead-meta"><span>${meta.join(" · ")}</span>${url ? `<a class="src pill stretch" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${httpsOnly(m.img) ? "" : favTile(m.fav, mono, "t-xs")}Open post${OUT_ICO}<span class="sr"> (opens in a new tab)</span></a>` : ""}</div>
   </article>`;
 }
@@ -306,31 +362,41 @@ function srcChips(src) {
   return out.join("");
 }
 const freshLbl = d => d == null ? "" : d === 0 ? "Today" : d === 1 ? "1 day old" : `${d} days old`;
-function sigRow(r, leadIds) {
-  const d = ddFor(r.ticker), lead = !d && leadIds[r.ticker];
+const SIG_SHOWN = 5;                                           // the rest sit behind "Show all"
+function sigRow(r, leadIds, i) {
+  const d = ddFor(r.ticker), lead = !d && leadIds[r.ticker], tone = tierOf(r.score)[1];
   const tk = d ? `<a class="sig-tk" href="#dd/${encodeURIComponent(d.id)}" aria-label="${esc(r.ticker)}: open the deep-dive">${esc(r.ticker)}</a>`
     : lead ? `<button class="sig-tk" type="button" data-jump="${esc(lead)}" aria-label="${esc(r.ticker)}: jump to the lead">${esc(r.ticker)}</button>`
     : `<span class="sig-tk plain">${esc(r.ticker)}</span>`;
-  const meta = [r.dd_verdict ? verdictTag(r.dd_verdict) : "", r.freshness_days != null ? `<span class="sig-fresh num">${esc(freshLbl(r.freshness_days))}</span>` : ""].filter(Boolean).join("");
-  return `<li class="sig">
-    <div class="sig-top">${tk}<span class="sig-meta">${meta}</span>
-      <span class="sig-score"><span class="sig-bar" aria-hidden="true"><i style="transform:scaleX(${(r.score / 100).toFixed(2)})"></i></span><b class="num"><span class="sr">Score </span>${r.score}<span class="sr"> of 100</span></b></span></div>
+  // one tone per row: the score band. The deep-dive verdict stays a neutral outline here so two colours never compete.
+  const fresh = r.freshness_days != null ? `<span class="sig-fresh num">${esc(freshLbl(r.freshness_days))}</span>` : "";
+  return `<li class="sig tc-${tone}"${i >= SIG_SHOWN ? " hidden" : ""}>
+    <div class="sig-top">${tk}<span class="sig-meta">${r.dd_verdict ? verdictTag(r.dd_verdict, true) : ""}</span>
+      <span class="sig-score">${tierTag(r.score)}<span class="sig-bar" aria-hidden="true"><i style="transform:scaleX(${(r.score / 100).toFixed(2)})"></i></span><b class="num"><span class="sr">Score </span>${r.score}<span class="sr"> of 100</span></b></span></div>
     ${r.reason ? `<button class="sig-why" type="button" aria-expanded="false">${esc(plain(r.reason))}</button>` : ""}
-    ${(r.sources || []).length ? `<div class="schips" aria-label="Sources">${srcChips(r.sources)}</div>` : ""}
+    ${fresh || (r.sources || []).length ? `<div class="schips" aria-label="Freshness and sources">${fresh}${srcChips(r.sources)}</div>` : ""}
   </li>`;
 }
-function signalsSec(leadIds) {
+function signalsBody(leadIds) {
   const S = SIGNALS(), rows = S.rows || [];
-  const head = `<h2 class="sec ent" id="sig-h">Research ranking</h2>`;
-  if (!rows.length) return `<section class="sigs" aria-labelledby="sig-h">${head}<p class="quiet ent">No research ranking yet.</p></section>`;
+  if (!rows.length) return `<p class="quiet ent">No research ranking yet. Research ranking, not trade signals.</p>`;
   const n = S.n_total || rows.length;
-  return `<section class="sigs" aria-labelledby="sig-h">${head}
-    <p class="sig-note ent">Research ranking, not trade signals. ${n > rows.length ? `Top ${rows.length} of ${n}` : `${rows.length} name${rows.length === 1 ? "" : "s"}`}${S.as_of ? `, scored ${esc(dateShort(S.as_of))}` : ""}. Scores are out of 100.</p>
-    <ol class="siglist ent">${rows.map(r => sigRow(r, leadIds)).join("")}</ol></section>`;
+  return `<p class="sig-note ent">Research ranking, not trade signals. ${n > rows.length ? `Top ${rows.length} of ${n}` : `${rows.length} name${rows.length === 1 ? "" : "s"}`}${S.as_of ? `, scored ${esc(dateShort(S.as_of))}` : ""}.</p>
+    ${TIER_LEGEND}
+    <ol class="siglist ent" id="siglist">${rows.map((r, i) => sigRow(r, leadIds, i)).join("")}</ol>
+    ${rows.length > SIG_SHOWN ? `<button class="showall" type="button" aria-controls="siglist" aria-expanded="false">Show all ${rows.length}</button>` : ""}`;
 }
 function bindToday() {
-  bindInsider();                                               // same in-page jump buttons as Insider
   $$(".sig-why").forEach(b => b.onclick = () => b.setAttribute("aria-expanded", b.getAttribute("aria-expanded") !== "true"));
+  const all = $(".showall");
+  if (all) all.onclick = () => {
+    const open = all.getAttribute("aria-expanded") !== "true", extra = $$("#siglist .sig").slice(SIG_SHOWN);
+    extra.forEach(li => li.hidden = !open);
+    all.setAttribute("aria-expanded", open);
+    all.textContent = open ? "Show top " + SIG_SHOWN : "Show all " + $$("#siglist .sig").length;
+    if (open && moving()) track(G.fromTo(extra, {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .3, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+    spy(true);
+  };
 }
 function today() {
   const I = INV(), days = I.leads || [], latest = days[0];
@@ -339,28 +405,33 @@ function today() {
     const t = leadTicker(it); if (!t || leadIds[t]) return null;
     return (leadIds[t] = "lead-" + t);
   };
-  let body;
+  let body, nLeads = 0;
   if (!days.length) {
     body = `<div class="empty ent"><b>No leads yet.</b>The scan reads the daily sources each weekday morning. Next scan: ${esc(nextScan())}.</div>`;
   } else {
     body = days.map((d, i) => {
-      const n = d.n_items || d.items.length;
-      return `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${n} lead${n === 1 ? "" : "s"}</span></h2>
+      const n = d.n_items || d.items.length; nLeads += n;
+      return `${days.length > 1 || i > 0 ? `<h3 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${n} lead${n === 1 ? "" : "s"}</span></h3>` : ""}
         ${d.scanned && i === 0 ? `<p class="scanned ent">Scanned ${esc(plain(d.scanned))}</p>` : ""}
         <div class="leads">${d.items.length ? d.items.map(it => leadItem(it, idFor(it))).join("") : `<p class="quiet">Nothing worth noting.</p>`}</div>`;
     }).join("");
   }
   const sub = `${esc(fullDate)}. Leads tell us where to look, never what to own.`;
   const insD = (INSIDER().days || [])[0], insN = insD ? insD.n_items : 0;
+  const nd = (NEWS().days || [])[0], top = nd && nd.sections.flatMap(s => s.items)[0];
   const dd = (I.deepdives || [])[0], sc = I.scorecard || [], ahead = sc.filter(r => r.excess != null && r.excess > 0).length;
-  return `<h1 class="page-title ent">Today</h1><p class="page-sub ent">${sub}</p>${signalsSec(leadIds)}${body}
-    <h2 class="sec ent">On the desk</h2>
-    <ul class="ledger links ent">
+  const S = SIGNALS(), picks = signalsBody(leadIds);
+  const desk = `<ul class="ledger links ent">
       <li><a href="${dd ? "#dd/" + encodeURIComponent(dd.id) : "#deepdives"}"><span class="k">Latest note</span><span class="v">${dd ? `${esc(dd.ticker)} ${verdictTag(dd.verdict)}` : "None yet"}</span>${CHEV}</a></li>
+      <li><a href="#news"><span class="k">Top headline${top ? `<small>${esc(plain(top.headline))}</small>` : ""}</span><span class="v">${nd ? `<span class="num">${nd.n_items}</span> stories` : "None yet"}</span>${CHEV}</a></li>
       <li><a href="#insider"><span class="k">Insider filings</span><span class="v">${insN ? `<span class="num">${insN}</span> from ${esc(dateShort(insD.date))}` : "None yet"}</span>${CHEV}</a></li>
       <li><a href="#deepdives"><span class="k">Waiting for a note</span><span class="v num">${(I.queue || []).length}</span>${CHEV}</a></li>
       <li><a href="#scorecard"><span class="k">Picks vs SPY</span><span class="v">${sc.length ? `<span class="num">${ahead} of ${sc.length}</span> ahead` : "None yet"}</span>${CHEV}</a></li>
-    </ul>${notAdvice}`;
+    </ul>`;
+  return `<h1 class="page-title ent">Today</h1><p class="page-sub ent">${sub}</p><div class="jb-slot"></div>
+    ${blk("today", "Top research picks", "Names where the public evidence lines up best, scored out of 100.", picks, {chip: "Top picks", id: "picks", count: (S.rows || []).length || null})}
+    ${blk("today", "New leads", "What the morning scan flagged. Tap More for the why.", body, {id: "leads", count: nLeads || null})}
+    ${blk("today", "Worth reading", "Shortcuts to the latest note, headlines and filings.", desk, {id: "reading"})}${notAdvice}`;
 }
 
 /* ---------- Deep-dives: list + reader ---------- */
@@ -372,12 +443,13 @@ function ddRow(d) {
 }
 function deepdives() {
   const I = INV(), list = I.deepdives || [], q = I.queue || [];
-  return `<h1 class="page-title ent">Deep-dives</h1><p class="page-sub ent">Written research notes. Each one ends in watch, study or pass.</p>
-    ${list.length ? `<div class="ddlist">${list.map(ddRow).join("")}</div>`
-      : `<div class="empty ent"><b>No notes yet.</b>The weekly run turns 1 to 3 of the week's leads into full notes, with an upside case, a bear case and a verdict.</div>`}
-    <h2 class="sec ent">Waiting for a note</h2>
-    ${q.length ? `<ul class="ledger queue ent">${q.map(x => `<li><span class="k"><b>${esc(x.ticker)}</b>${x.source ? " · " + esc(plain(x.source)) : ""}${x.note ? `<small>${esc(plain(x.note))}</small>` : ""}</span><span class="v">${x.flagged ? "Flagged " + esc(dateShort(x.flagged)) : ""}</span></li>`).join("")}</ul>`
-      : `<p class="quiet ent">The queue is empty.</p>`}${notAdvice}`;
+  const notes = list.length ? `<div class="ddlist">${list.map(ddRow).join("")}</div>`
+    : `<div class="empty ent"><b>No notes yet.</b>The weekly run turns 1 to 3 of the week's leads into full notes, with an upside case, a bear case and a verdict.</div>`;
+  const queue = q.length ? `<ul class="ledger queue ent">${q.map(x => `<li><span class="k"><b>${esc(x.ticker)}</b>${x.source ? " · " + esc(plain(x.source)) : ""}${x.note ? `<small>${esc(plain(x.note))}</small>` : ""}</span><span class="v">${x.flagged ? "Flagged " + esc(dateShort(x.flagged)) : ""}</span></li>`).join("")}</ul>`
+    : `<p class="quiet ent">The queue is empty.</p>`;
+  return `<h1 class="page-title ent">Deep-dives</h1><p class="page-sub ent">Written research notes. Each ends in study, watch or pass.</p><div class="jb-slot"></div>
+    ${blk("deepdives", "Notes", "Newest first. Tap one for the summary.", notes, {count: list.length || null})}
+    ${blk("deepdives", "Waiting for a note", "Leads queued for the next weekly write-up.", queue, {chip: "Queue", id: "queue", count: q.length || null})}${notAdvice}`;
 }
 function reader(id) {
   const d = (INV().deepdives || []).find(x => x.id === id);
@@ -395,19 +467,42 @@ function reader(id) {
     }
     return out + (inList ? "</ul>" : "");
   };
+  // summary card first (ticker, company, verdict, one-line thesis, upside and bear in brief); the numbered parts stay closed
+  const thesis = d.verdict_line ? md(String(d.verdict_line).replace(/^\s*verdict:\s*\w+\s*[.:;-]\s*/i, "")) : vd ? esc(vd[1]) : "The note is still being written.";
+  const parts = d.sections.filter(s => s.blocks.length);
+  const summary = `<div class="dsum ent">
+      <div class="dsum-top"><h1>${esc(d.ticker)}</h1>${verdictTag(d.verdict)}</div>
+      <p class="note-co">${esc(plain(d.company || ""))}</p>
+      <p class="note-meta">${esc(dateLong(d.date))}${d.status ? " · " + esc(d.status[0].toUpperCase() + d.status.slice(1)) : ""}</p>
+      <div class="thesis"><span class="lbl">Thesis</span>${expand(thesis, "", {lines: 3, more: "Read more"})}</div>
+      <div class="dsum-cases">
+        <div class="dcase"><h2>Upside</h2>${d.upside ? expand(md(d.upside), "", {lines: 3, more: "Read more"}) : `<p>Not written yet.</p>`}</div>
+        <div class="dcase"><h2>Bear case</h2>${d.bear ? expand(md(d.bear), "", {lines: 3, more: "Read more"}) : `<p>Not written yet.</p>`}</div>
+      </div></div>`;
+  const partsHTML = parts.length ? `<div class="parts-bar"><button class="openall" type="button" aria-expanded="false">Open all</button></div>
+    <div class="parts">${parts.map((s, i) => `<div class="part"><button class="part-h" type="button" aria-expanded="false" aria-controls="part-${i}">
+      <span class="num">${s.n != null ? s.n : i + 1}</span><span class="part-t">${esc(plain(s.title))}</span>${CHEV}</button>
+      <div class="part-b nsec" id="part-${i}" role="region" aria-label="${esc(plain(s.title))}" hidden>${secHTML(s)}</div></div>`).join("")}</div>`
+    : `<p class="quiet">No further notes.</p>`;
   return `${back}
   <article class="note">
-    <header class="note-head ent"><h1>${esc(d.ticker)}</h1><p class="note-co">${esc(plain(d.company || ""))}</p>
-      <p class="note-meta">${esc(dateLong(d.date))}${d.status ? " · " + esc(d.status[0].toUpperCase() + d.status.slice(1)) : ""}</p></header>
-    <section class="verdict ent" aria-label="Verdict"><span class="lbl">Verdict</span>
-      <div class="v-word">${vd ? vd[0] : "No verdict yet"}</div><p>${d.verdict_line ? md(d.verdict_line) : vd ? esc(vd[1]) : "The note is still being written."}</p></section>
-    <div class="cases ent">
-      <section class="case"><h2>Upside case</h2><p>${d.upside ? md(d.upside) : "Not written yet."}</p></section>
-      <section class="case"><h2>Bear case</h2><p>${d.bear ? md(d.bear) : "Not written yet."}</p></section>
-    </div>
-    ${d.sections.filter(s => s.blocks.length).map(s => `<section class="nsec"><h3><span class="num">${s.n != null ? s.n : ""}</span>${esc(plain(s.title))}</h3>${secHTML(s)}</section>`).join("")}
-    ${srcs.length ? `<section class="nsrc" aria-labelledby="nsrc-h"><h2 class="sec" id="nsrc-h">Sources</h2><ul class="srclist">${srcs.map(x => srcCard(x.u, x.url, x.label)).join("")}</ul></section>` : ""}
+    ${blk("dd", "Summary", "", summary, {bare: true})}<div class="jb-slot"></div>
+    ${blk("dd", "Full note", `${parts.length} part${parts.length === 1 ? "" : "s"}, closed. Open only what you need.`, partsHTML, {id: "full"})}
+    ${srcs.length ? blk("dd", "Sources", "Filings and articles the note relies on. Each opens in a new tab.", `<ul class="srclist">${srcs.map(x => srcCard(x.u, x.url, x.label)).join("")}</ul>`, {count: srcs.length}) : ""}
   </article>${notAdvice}`;
+}
+function bindReader() {
+  const all = $(".openall"), heads = $$(".part-h");
+  const setPart = (h, open) => {
+    h.setAttribute("aria-expanded", open);
+    const b = document.getElementById(h.getAttribute("aria-controls")); if (!b) return;
+    const was = !b.hidden; b.hidden = !open;
+    if (open && !was && moving()) track(G.fromTo(b, {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .26, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+  };
+  const sync = () => { if (!all) return; const n = heads.filter(h => h.getAttribute("aria-expanded") === "true").length;
+    all.setAttribute("aria-expanded", n === heads.length); all.textContent = n === heads.length ? "Close all" : "Open all"; };
+  heads.forEach(h => h.onclick = () => { setPart(h, h.getAttribute("aria-expanded") !== "true"); sync(); });
+  if (all) all.onclick = () => { const open = all.getAttribute("aria-expanded") !== "true"; heads.forEach(h => setPart(h, open)); sync(); };
 }
 
 /* ---------- Scorecard: each flagged pick vs SPY since its flag date ---------- */
@@ -417,7 +512,7 @@ function scoreChart(rows) {
   const W = Math.round(chartWidth()) - 8, RH = 34, T = 8, H = T + rs.length * RH + 22, LBL = 64, VAL = 64;
   const m = Math.max(1, ...rs.map(r => Math.abs(r.excess))), plotW = W - LBL - VAL, x0 = LBL + plotW / 2, sc = (plotW / 2) / m;
   const bars = rs.map((r, i) => {
-    const y = T + i * RH, w = Math.max(2, Math.abs(r.excess) * sc), x = r.excess >= 0 ? x0 : x0 - w, cls = pctCls(r.excess);
+    const y = T + i * RH, w = Math.max(2, Math.abs(r.excess) * sc), x = r.excess >= 0 ? x0 : x0 - w, cls = xsTier(r.excess);
     return `<g class="sbar ${cls}" data-i="${i}" tabindex="0" role="button" aria-label="${esc(r.ticker)}: ${esc(pct(r.excess))} vs SPY">
       <rect class="hit" x="0" y="${y}" width="${W}" height="${RH}"/>
       <text class="tk" x="0" y="${y + RH / 2 + 5}">${esc(r.ticker)}</text>
@@ -435,7 +530,7 @@ function bindScore() {
   const show = g => {
     const r = rs[+g.dataset.i]; if (!r) return;
     svg.querySelectorAll(".sbar").forEach(x => x.classList.toggle("dim", x !== g));
-    ro.innerHTML = `<b>${esc(r.ticker)}</b> <span class="${pctCls(r.ret)}">${pct(r.ret)}</span>, SPY <span class="${pctCls(r.spy_ret)}">${pct(r.spy_ret)}</span> since ${esc(dateShort(r.flagged))}. <span class="${pctCls(r.excess)}">${pct(r.excess)}</span> vs SPY.`;
+    ro.innerHTML = `<b>${esc(r.ticker)}</b> <span class="${pctCls(r.ret)}">${pct(r.ret)}</span>, SPY <span class="${pctCls(r.spy_ret)}">${pct(r.spy_ret)}</span> since ${esc(dateShort(r.flagged))}. <span class="xs ${xsTier(r.excess)}">${pct(r.excess)}</span> vs SPY.`;
   };
   const hide = () => { svg.querySelectorAll(".sbar").forEach(x => x.classList.remove("dim")); ro.innerHTML = idle; };
   svg.querySelectorAll(".sbar").forEach(g => {
@@ -448,21 +543,23 @@ function bindScore() {
 }
 function scorecard() {
   const rows = INV().scorecard || [];
-  const head = `<h1 class="page-title ent">Scorecard</h1><p class="page-sub ent">Every flagged pick against SPY since the day it was flagged. Wins and losses alike.</p>`;
-  if (!rows.length) return `${head}<div class="empty ent"><b>No picks scored yet.</b>A pick lands here the day a note flags it, priced against SPY from that day. The honest baseline is buying SPY and doing nothing.</div>${notAdvice}`;
+  const head = `<h1 class="page-title ent">Scorecard</h1><p class="page-sub ent">Every flagged name against SPY since the day it was flagged. Wins and losses alike.</p><div class="jb-slot"></div>`;
   const ex = rows.filter(r => r.excess != null), ahead = ex.filter(r => r.excess > 0).length;
   const avg = ex.length ? ex.reduce((a, r) => a + r.excess, 0) / ex.length : null;
   const dds = new Set((INV().deepdives || []).map(d => d.id));
   const asOf = rows.map(r => r.current_date).filter(Boolean).sort().pop();
-  return `${head}
-    <ul class="ledger ent">
-      <li><span class="k">Picks scored</span><span class="v num">${rows.length}</span></li>
-      <li><span class="k">Ahead of SPY</span><span class="v"><span class="num">${ahead} of ${ex.length}</span></span></li>
-      <li><span class="k">Average vs SPY</span><span class="v num ${pctCls(avg)}">${pct(avg)}</span></li>
-    </ul>
-    ${scoreChart(rows)}
-    <div class="stable-wrap ent"><table class="stable">
-      <caption class="sr">Each pick vs SPY since its flag date</caption>
+  const xs = v => `<span class="xs ${xsTier(v)}">${v != null ? METER(v >= 1 ? 3 : v <= -1 ? 1 : 2) : ""}${pct(v)}</span>`;
+  const summary = rows.length ? `<ul class="ledger ent">
+      <li><span class="k">Names scored</span><span class="v num">${rows.length}</span></li>
+      <li><span class="k">Ahead of SPY</span><span class="v"><span class="num">${ex.length ? `${ahead} of ${ex.length}` : "—"}</span></span></li>
+      <li><span class="k">Average vs SPY</span><span class="v num">${avg != null ? xs(avg) : "—"}</span></li>
+    </ul>${ex.length ? "" : `<p class="quiet ent">Waiting for the first prices after the flag date.</p>`}`
+    : `<div class="empty ent"><b>No names scored yet.</b>A name lands here the day a note flags it, priced against SPY from that day. The honest baseline is SPY and doing nothing.</div>`;
+  const legend = `<ul class="tlegend ent" aria-label="Colour key"><li class="tc-strong">${METER(3)}<b>Ahead</b><span class="num">by 1 pt or more</span></li>
+    <li class="tc-mixed">${METER(2)}<b>Even</b><span class="num">within 1 pt</span></li><li class="tc-weak">${METER(1)}<b>Behind</b><span class="num">by 1 pt or more</span></li></ul>`;
+  const chart = ex.length ? legend + scoreChart(rows) : `<p class="quiet ent">Bars appear once prices arrive.</p>`;
+  const table = rows.length ? `<div class="stable-wrap ent"><table class="stable">
+      <caption class="sr">Each name vs SPY since its flag date</caption>
       <thead><tr><th scope="col">Ticker</th><th scope="col" class="r">Return</th><th scope="col" class="r">SPY</th><th scope="col" class="r">vs SPY</th></tr></thead>
       <tbody>${rows.map(r => {
         const link = r.dd && dds.has(r.dd);
@@ -470,9 +567,13 @@ function scorecard() {
           <th scope="row">${link ? `<a href="#dd/${encodeURIComponent(r.dd)}">${esc(r.ticker)}</a>` : esc(r.ticker)}<small>${esc(dateShort(r.flagged))}${r.verdict ? " · " + VERDICT[r.verdict][0] : ""}</small></th>
           <td class="r num"><span class="${pctCls(r.ret)}">${pct(r.ret)}</span><small>${price(r.flag_price)} → ${price(r.current_price)}</small></td>
           <td class="r num"><span class="${pctCls(r.spy_ret)}">${pct(r.spy_ret)}</span></td>
-          <td class="r num"><b class="${pctCls(r.excess)}">${pct(r.excess)}</b></td></tr>`;
+          <td class="r num"><b>${xs(r.excess)}</b></td></tr>`;
       }).join("")}</tbody></table></div>
-    <p class="quiet ent">${asOf ? `Prices as of ${esc(dateLong(asOf))}. ` : ""}Returns are price only, from the flag-day close.</p>${notAdvice}`;
+    <p class="quiet ent">${asOf ? `Prices as of ${esc(dateLong(asOf))}. ` : ""}Returns are price only, from the flag-day close.</p>` : `<p class="quiet ent">Nothing to list yet.</p>`;
+  return `${head}
+    ${blk("scorecard", "So far", "How the flagged names compare with SPY, in one glance.", summary, {id: "summary"})}
+    ${blk("scorecard", "Against SPY", "Each bar is a name's return minus SPY's, since its flag date.", chart, {id: "chart"})}
+    ${blk("scorecard", "Every name", "Prices, returns and the gap to SPY, row by row.", table, {id: "table", count: rows.length || null})}${notAdvice}`;
 }
 
 /* ---------- Watchlist: sources to read (not a feed, not signals) ---------- */
@@ -482,20 +583,19 @@ function wlList() {
   if (!groups.length) return `<div class="empty"><b>No sources listed.</b>The watchlist file is empty.</div>`;
   return groups.map(({g, acc}) => {
     const m = String(g.title || g.id).match(/^([^(]+)(?:\((.*)\))?/) || [];
-    return `<section class="wgroup"><h2 class="day">${esc(plain((m[1] || g.id).trim()))}<span class="num">${acc.length}</span></h2>
-      ${m[2] ? `<p class="wnote">${esc(plain(m[2]).replace(/^./, c => c.toUpperCase()))}.</p>` : ""}
-      <ul class="wl">${acc.map(a => `<li><a href="https://x.com/${encodeURIComponent(a.handle)}" target="_blank" rel="noopener noreferrer">
+    const title = plain((m[1] || g.id).trim()), note = m[2] ? plain(m[2]).replace(/^./, c => c.toUpperCase()) + "." : `${acc.length} public account${acc.length === 1 ? "" : "s"} in this group.`;
+    return blk("watchlist", title, esc(note), `<ul class="wl">${acc.map(a => `<li><a href="https://x.com/${encodeURIComponent(a.handle)}" target="_blank" rel="noopener noreferrer">
         <span class="w-main"><span class="w-name">${esc(plain(a.name || a.handle))}${a.core ? `<span class="core">Daily</span>` : ""}</span>
-        <span class="w-h">@${esc(a.handle)}</span>${a.why ? `<span class="w-why">${esc(plain(a.why))}</span>` : ""}</span>${OUT_ICO}</a></li>`).join("")}</ul></section>`;
+        <span class="w-h">@${esc(a.handle)}</span>${a.why ? `<span class="w-why">${esc(plain(a.why))}</span>` : ""}</span>${OUT_ICO}</a></li>`).join("")}</ul>`, {id: slug(g.id || title), count: acc.length});
   }).join("");
 }
 function watchlist() {
   const W = INV().watchlist || {groups: []}, n = W.n_accounts || 0, core = W.n_core || 0;
   return `<h1 class="page-title ent">Watchlist</h1>
-    <p class="page-sub ent">${n} public accounts to read${W.verified_on ? `, checked ${esc(dateShort(W.verified_on))}` : ""}. <b>Daily</b> marks the ${core} read every weekday morning. Leads, not signals.</p>
+    <p class="page-sub ent">${n} public accounts to read${W.verified_on ? `, checked ${esc(dateShort(W.verified_on))}` : ""}. <b>Daily</b> marks the ${core} read every weekday morning.</p>
     <div class="seg ent" role="group" aria-label="Show"><span class="thumb" aria-hidden="true"></span>
       <button type="button" data-f="all" aria-pressed="${WL_FILTER === "all"}">All ${n}</button><button type="button" data-f="core" aria-pressed="${WL_FILTER === "core"}">Daily scan ${core}</button></div>
-    <div id="wlist">${wlList()}</div>`;
+    <div class="jb-slot"></div><div id="wlist">${wlList()}</div>`;
 }
 function placeThumb(animate) {
   const seg = $(".seg"); if (!seg) return;
@@ -512,10 +612,10 @@ function bindWatch() {
     $$("[data-f]").forEach(x => x.setAttribute("aria-pressed", x.dataset.f === WL_FILTER));
     placeThumb(true);
     const list = $("#wlist");
-    if (!moving()) { list.innerHTML = wlList(); return; }
+    if (!moving()) { list.innerHTML = wlList(); orient(); return; }
     G.killTweensOf(list);
     track(G.to(list, {autoAlpha: 0, duration: .1, ease: "power1.in", onComplete: () => {
-      list.innerHTML = wlList();
+      list.innerHTML = wlList(); orient(false);
       track(G.fromTo(list, {autoAlpha: 0, scale: .97, transformOrigin: "50% 0%"}, {autoAlpha: 1, scale: 1, duration: .24, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
     }}));
   });
@@ -574,19 +674,29 @@ function newsItem(it, label) {
   const head = url ? `<a class="nh stretch" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(plain(it.headline))}<span class="sr"> (opens in a new tab${vid ? ", video" : ""})</span></a>`
     : `<span class="nh">${esc(plain(it.headline))}</span>`;
   const meta = [src ? `<span class="news-src">${esc(src)}</span>` : "", label ? `<span>${esc(plain(label))}</span>` : ""].filter(Boolean).join('<span aria-hidden="true"> · </span>');
+  // card hierarchy: bold headline, a two-line summary with "More", then one metadata row (source, time, tickers)
   return `<article class="news ent${url ? " card" : ""}${vid ? " video" : ""}">
     ${vid ? thumbHTML(m, mono, "t-wide") : ""}
-    <div class="nc-row"><div class="nc-body"><h3>${head}</h3>${meta ? `<p class="nc-meta">${meta}</p>` : ""}</div>${url && !vid ? thumbHTML(m, mono, "t-sq") : ""}</div>
-    ${it.why ? `<p class="news-why">${md(it.why)}</p>` : ""}
-    ${(it.tickers || []).length ? `<div class="news-meta"><span class="chips">${it.tickers.map(tickerChip).join("")}</span></div>` : ""}
+    <div class="nc-row"><div class="nc-body"><h3>${head}</h3>${it.why ? expand(md(it.why), "", {cls: "news-why"}) : ""}</div>${url && !vid ? thumbHTML(m, mono, "t-sq") : ""}</div>
+    ${meta || (it.tickers || []).length ? `<div class="news-meta">${meta ? `<p class="nc-meta">${meta}</p>` : ""}${(it.tickers || []).length ? `<span class="chips">${it.tickers.map(tickerChip).join("")}</span>` : ""}</div>` : ""}
   </article>`;
+}
+// the briefing file is organised by time block only (no themes), so sections are the honest time blocks
+function briefName(label) {
+  const m = /(\d{1,2}):(\d{2})/.exec(label || ""), h = m ? +m[1] : null;
+  return h == null ? "Briefing" : h < 11 ? "Morning briefing" : h < 16 ? "Midday briefing" : "Evening briefing";
 }
 function news() {
   const days = NEWS().days || [];
-  const head = `<h1 class="page-title ent">News</h1><p class="page-sub ent">Financial, political and world news, briefed weekdays around 7 AM and noon Pacific.</p>`;
-  if (!days.length) return `${head}<div class="empty ent"><b>No briefing yet.</b>The first one lands on a weekday morning.</div>${notAdvice}`;
-  return head + days.map(d => `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${d.n_items} item${d.n_items === 1 ? "" : "s"}</span></h2>
-    ${d.sections.map(s => `${s.label ? `<p class="news-time ent">${esc(plain(s.label))}</p>` : ""}<div class="newslist">${s.items.map(it => newsItem(it, s.label)).join("")}</div>`).join("")}`).join("") + notAdvice;
+  const head = `<h1 class="page-title ent">News</h1><p class="page-sub ent">Markets, policy and world news, briefed weekdays around 7 AM and noon Pacific.</p><div class="jb-slot"></div>`;
+  if (!days.length) return `${head}${blk("news", "Latest briefing", "The first one lands on a weekday morning.", `<div class="empty ent"><b>No briefing yet.</b>Check back after 7 AM Pacific.</div>`, {id: "latest"})}${notAdvice}`;
+  return head + days.map((d, di) => d.sections.map((s, si) => {
+    const name = briefName(s.label), day = dayLabel(d.date, {weekday: "long"}), n = s.items.length;
+    const title = di === 0 ? name : `${day}, ${name[0].toLowerCase() + name.slice(1)}`;
+    const sub = `${esc(day)}${s.label ? `, ${esc(plain(s.label))}` : ""}. ${n} stor${n === 1 ? "y" : "ies"}, each with why it matters.`;
+    return blk("news", title, sub, `<div class="newslist">${s.items.map(it => newsItem(it, s.label)).join("")}</div>`,
+      {id: `${d.date}-${si}`, chip: di === 0 ? name.replace(" briefing", "") : `${day.slice(0, 3)} ${name.split(" ")[0].toLowerCase()}`, count: n});
+  }).join("")).join("") + notAdvice;
 }
 /* a tappable source row (deep-dive sources): thumbnail or favicon, title, host, opens in a new tab */
 function srcCard(u, raw, label) {
@@ -611,36 +721,38 @@ function insItem(it) {
   const lag = it.lag ? `<p class="ins-lag"><span class="lbl">Filing lag</span><span class="lv">${esc(plain(it.lag))}</span>${note ? ` <span class="ln">${esc(note)}</span>` : ""}</p>` : "";
   return `<article class="ins ent">
     <div class="ins-top">${it.who ? `<h3>${esc(plain(it.who))}</h3>` : "<span></span>"}${it.unverified ? `<span class="unv">Unverified</span>` : ""}</div>
-    ${it.text ? `<p class="ins-text">${md(it.text)}</p>` : ""}${lag}
+    ${it.text ? expand(md(it.text), "", {lines: 3, cls: "ins-text"}) : ""}${lag}
     <div class="ins-meta"><span class="ins-src">${links || `<span class="src-txt">No source link</span>`}</span>${tk.length ? `<span class="chips">${tk.map(tickerChip).join("")}</span>` : ""}</div>
   </article>`;
 }
 function insNote(n) {
   const tk = n.tickers || [];
-  return `<div class="ins-note ent">${n.unverified ? `<span class="unv">Unverified</span>` : ""}<p>${md(n.text)}</p>${tk.length ? `<span class="chips">${tk.map(tickerChip).join("")}</span>` : ""}</div>`;
+  return `<div class="ins-note ent">${n.unverified ? `<span class="unv">Unverified</span>` : ""}${expand(md(n.text), "", {lines: 2})}${tk.length ? `<span class="chips">${tk.map(tickerChip).join("")}</span>` : ""}</div>`;
 }
+// plain section names for the three filing types; the builder's own label is kept as a fallback
+const INS_SEC = {congress: ["Congress", "Trades members of Congress reported."], form4: ["Company insiders", "Form 4 filings: executives and directors adding shares in the open market."],
+  "13f": ["Funds", "Quarterly 13F filings from large funds."]};
 function insider() {
   const days = INSIDER().days || [], d0 = days[0];
-  const head = `<h1 class="page-title ent">Insider</h1><p class="page-sub ent">${d0 && d0.intro ? md(d0.intro) : "Public filings from members of Congress, company insiders and large funds. Leads, not signals."}</p>`;
-  if (!days.length) return `${head}<div class="empty ent"><b>No insider briefing yet.</b>House trade reports, Form 4 open-market buys and 13F highlights land here when a dated note is written.</div>${notAdvice}`;
-  const cav = c => `<aside class="caveat ent" aria-label="Caveats"><span class="lbl">Caveats</span><p>${md(c)}</p></aside>`;
-  const jump = d0.sections.length > 1 ? `<div class="jump ent" role="group" aria-label="Jump to a section">${d0.sections.map((s, i) =>
-    `<button type="button" data-jump="ins-0-${i}">${esc(INS_SHORT[s.key] || plain(s.label))}<span class="num">${s.items.length}</span></button>`).join("")}</div>` : "";
-  return head + (d0.caveats ? cav(d0.caveats) : "") + jump + days.map((d, di) => `<h2 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${d.n_items} filing${d.n_items === 1 ? "" : "s"}</span></h2>
-    ${di > 0 && d.caveats && d.caveats !== d0.caveats ? cav(d.caveats) : ""}
-    ${d.sections.map((s, i) => `<section class="ins-sec" id="ins-${di}-${i}" aria-labelledby="ins-h-${di}-${i}">
-      <h2 class="sec ent" id="ins-h-${di}-${i}">${esc(plain(s.label))}</h2>
-      ${s.scope ? `<p class="ins-scope ent">${esc(plain(s.scope))}</p>` : ""}
-      ${s.intro ? `<p class="ins-intro ent">${md(s.intro)}</p>` : ""}
-      <div class="inslist">${s.items.map(insItem).join("")}${(s.notes || []).map(insNote).join("")}</div>
-    </section>`).join("")}`).join("") + notAdvice;
+  const head = `<h1 class="page-title ent">Insider</h1><p class="page-sub ent">${d0 && d0.intro && plain(d0.intro).length <= 160 ? md(d0.intro) : "Public filings from members of Congress, company insiders and large funds. Leads, not signals."}</p><div class="jb-slot"></div>`;
+  if (!days.length) return `${head}${blk("insider", "Filings", "House trade reports, Form 4 filings and 13F highlights.", `<div class="empty ent"><b>No insider briefing yet.</b>Filings land here when a dated note is written.</div>`)}${notAdvice}`;
+  const secBody = s => `${s.intro ? `<div class="ins-intro ent">${expand(md(s.intro), "", {lines: 2})}</div>` : ""}
+      <div class="inslist">${s.items.map(insItem).join("")}${(s.notes || []).map(insNote).join("")}</div>`;
+  const sec = (s, di, i) => {
+    const [name, line] = INS_SEC[s.key] || [plain(s.label), ""];
+    const sub = [s.scope ? esc(plain(s.scope)) : esc(line), di > 0 ? esc(dayLabel(days[di].date, {weekday: "long"})) : ""].filter(Boolean).join(". ");
+    return blk("insider", di === 0 ? name : `${name}, ${dayLabel(days[di].date)}`, sub, secBody(s), {id: `${di}-${i}`, count: s.items.length,
+      chip: di === 0 ? name : `${name} ${dateShort(days[di].date)}`});
+  };
+  const cav = d0.caveats ? blk("insider", "Caveats", "What these filings can't tell you.", `<div class="caveat ent">${expand(md(d0.caveats), "", {lines: 3})}</div>`, {id: "caveats"}) : "";
+  return head + d0.sections.map((s, i) => sec(s, 0, i)).join("") + cav
+    + days.slice(1).map((d, k) => d.sections.map((s, i) => sec(s, k + 1, i)).join("")).join("") + notAdvice;
 }
-function bindInsider() {
-  $$("[data-jump]").forEach(b => b.onclick = () => {
-    const el = document.getElementById(b.dataset.jump); if (!el) return;
-    el.scrollIntoView({behavior: moving() ? "smooth" : "auto", block: "start"});
-  });
-}
+/* in-page jumps (ranking ticker -> lead, chips -> sections) use buttons, never the hash, so tab routes and Back stay intact */
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-jump]"); if (!b || !$("#view").contains(b)) return;
+  e.preventDefault(); jumpTo(b.dataset.jump);
+});
 
 /* ---------- Portfolio: read-only paper book (equity vs SPY, positions, order log) ---------- */
 const qtyFmt = q => q == null ? "" : Number(q).toLocaleString("en-US", {maximumFractionDigits: 4});
@@ -698,11 +810,11 @@ function bindPort() {
 function portfolio() {
   const P = PAPER(), pos = P.positions || [], ord = P.orders || [], pts = eqSeries();
   const head = `<h1 class="page-title ent">Portfolio ${PAPER_BADGE}</h1>
-    <p class="page-sub ent">A paper book that tests the desk's notes against SPY${P.haircut_bps != null ? `, after a ${esc(String(P.haircut_bps))} bp cost haircut` : ""}. No real money.</p>`;
-  if (!pos.length && !ord.length && !pts) return `${head}<div class="chart-empty ent">No paper positions yet. The book updates weekdays around 1:30 PM Pacific.</div>${notAdvice}`;
+    <p class="page-sub ent">A paper book that tests the desk's notes against SPY${P.haircut_bps != null ? `, after a ${esc(String(P.haircut_bps))} bp cost haircut` : ""}. No real money.</p><div class="jb-slot"></div>`;
+  const empty = !pos.length && !ord.length && !pts;
   const last = pts ? pts[pts.length - 1] : null, upl = pos.reduce((a, p) => a + (p.pl || 0), 0), hasPl = pos.some(p => p.pl != null);
   const vsSpy = last && last.s != null ? last.b - last.s : null;
-  const ledger = `<ul class="ledger ent">
+  const ledger = empty ? `<div class="chart-empty ent">No paper positions yet. The book updates weekdays around 1:30 PM Pacific.</div>` : `<ul class="ledger ent">
     <li><span class="k">Book value</span><span class="v num">${last ? money(last.eq) : "—"}</span></li>
     <li><span class="k">Since ${pts ? esc(dateShort(pts[0].d)) : "start"}</span><span class="v num ${last ? pctCls(last.b) : ""}">${last ? pct(last.b) : "—"}</span></li>
     <li><span class="k">vs SPY, same days</span><span class="v num ${vsSpy != null ? pctCls(vsSpy) : ""}">${vsSpy != null ? pct(vsSpy).replace("%", " pts") : "—"}</span></li>
@@ -727,11 +839,12 @@ function portfolio() {
           <small>${o.t ? esc(o.t.length > 10 ? `${dayLabel(deskDay(o.t))}, ${timeOf(o.t)}` : dateLong(o.t)) : ""}${o.note ? " · " + esc(plain(o.note)) : ""}</small></span>
         <span class="v num">${o.price != null ? price(o.price) : ""}<small class="o-st${o.status && o.status !== "filled" ? " muted" : ""}">${esc(st)}</small></span></li>`;
     }).join("")}</ul>` : `<p class="quiet ent">No paper orders yet.</p>`;
-  return `${head}${ledger}
-    <h2 class="sec ent">Book vs SPY</h2>${eqChart(pts)}
-    ${pts && !P.equity_net ? `<p class="quiet ent">The export has no after-cost column, so this line is before the haircut.</p>` : ""}
-    <h2 class="sec ent">Positions</h2>${posT}
-    <h2 class="sec ent">Order log</h2>${ordL}
+  const chart = eqChart(pts) + (pts && !P.equity_net ? `<p class="quiet ent">The export has no after-cost column, so this line is before the haircut.</p>` : "");
+  return `${head}
+    ${blk("portfolio", "Overview", "Book value and how it compares with SPY.", ledger)}
+    ${blk("portfolio", "Book vs SPY", "Percent change since the first daily export.", chart, {id: "chart", chip: "Chart"})}
+    ${blk("portfolio", "Positions", "Open paper positions right now.", posT, {count: pos.length || null})}
+    ${blk("portfolio", "Order log", "Every paper order, newest first.", ordL, {id: "log", count: ord.length || null})}
     <p class="quiet ent">${P.as_of ? `Exported ${esc(P.as_of.length > 10 ? `${dateLong(deskDay(P.as_of))}, ${timeOf(P.as_of)}` : dateLong(P.as_of))}. ` : ""}Paper fills skip dividends, slippage and fees, so treat the gap to SPY as a rough read.</p>${notAdvice}`;
 }
 
@@ -793,17 +906,17 @@ function lab() {
   if (!L) return `${back}<h1 class="page-title">Lab</h1><div class="empty"><b>Nothing to show yet.</b>Lab numbers arrive with the next desk update.</div>`;
   const pg = L.progress || {}, recent = pg.recent || [];
   const freshTxt = pg.present ? (pg.stale ? "Live progress hasn't updated for a while" : pg.updated_at ? "Live progress updated " + ago(pg.updated_at) : "") : "";
-  return `${back}<h1 class="page-title">Lab</h1><p class="page-sub">Archive of the paused forex research lab. Every idea it tried, and what was left standing.</p>
-  <section class="tally lab-sec"><span class="tally-n num" id="ntr" data-n="${L.n_trials || 0}">${fmtN(L.n_trials)}</span><span class="tally-k">Total attempts, counting every version tested</span></section>
-  <ul class="lbadges lab-sec" aria-label="Levels">${L.badges.map(b => `<li class="lb ${b.earned ? "on" : ""}"><b class="num">${fmtN(b.n)}</b><span>${esc(b.label)}</span><small>${esc(plain(b.note))}</small></li>`).join("")}</ul>
-  <h2 class="sec">Batch runs</h2>${freshTxt ? `<p class="lab-fresh">${esc(freshTxt)}.</p>` : ""}
-  ${L.runs.length ? L.runs.map(runCard).join("") : `<div class="empty"><b>No batch runs yet.</b></div>`}
-  ${recent.length ? `<h2 class="sec">Just tested</h2><ul class="recent lab-sec">${recent.slice().reverse().map(x => `<li class="${x.verdict}"><span>${esc(plain(x.label))}</span><span>${x.verdict === "pass" ? "Passed" : "Out"}</span></li>`).join("")}</ul>` : ""}
-  <h2 class="sec">Survivor shelf</h2>
-  ${L.shelf.length ? `<ul class="shelf lab-sec">${L.shelf.map(s => `<li><b>${esc(plain(s.label))}</b><span>${esc(runName(s.run))}${s.trades != null ? `, ${s.trades} trades` : ""}${s.avgR != null ? `, ${fmtR(s.avgR)} per trade` : ""}</span></li>`).join("")}</ul>`
-    : `<div class="shelf-empty lab-sec"><b>No survivors yet.</b>An idea lands here only after it passes every test, including the luck check.</div>`}
-  <h2 class="sec">Arena</h2><p class="lab-fresh">The lab bot on the demo account, with tiny bets.</p>
-  ${arena(L.arena)}`;
+  const overview = `<div class="tally lab-sec"><span class="tally-n num" id="ntr" data-n="${L.n_trials || 0}">${fmtN(L.n_trials)}</span><span class="tally-k">Total attempts, counting every version tested</span></div>
+  <ul class="lbadges lab-sec" aria-label="Levels">${L.badges.map(b => `<li class="lb ${b.earned ? "on" : ""}"><b class="num">${fmtN(b.n)}</b><span>${esc(b.label)}</span><small>${esc(plain(b.note))}</small></li>`).join("")}</ul>`;
+  const runs = L.runs.length ? L.runs.map(runCard).join("") : `<div class="empty"><b>No batch runs yet.</b></div>`;
+  const shelf = L.shelf.length ? `<ul class="shelf lab-sec">${L.shelf.map(s => `<li><b>${esc(plain(s.label))}</b><span>${esc(runName(s.run))}${s.trades != null ? `, ${s.trades} trades` : ""}${s.avgR != null ? `, ${fmtR(s.avgR)} per trade` : ""}</span></li>`).join("")}</ul>`
+    : `<div class="shelf-empty lab-sec"><b>No survivors yet.</b>An idea lands here only after it passes every test, including the luck check.</div>`;
+  return `${back}<h1 class="page-title">Lab</h1><p class="page-sub">Archive of the paused forex research lab. Every idea it tried, and what was left standing.</p><div class="jb-slot"></div>
+  ${blk("lab", "Overview", "Every version tested, and the levels the lab reached.", overview)}
+  ${blk("lab", "Batch runs", esc(freshTxt ? freshTxt + "." : "Large screens of many variants at once."), runs, {id: "runs", chip: "Runs"})}
+  ${blk("lab", "Just tested", "The latest variants and whether they made it.", recent.length ? `<ul class="recent lab-sec">${recent.slice().reverse().map(x => `<li class="${x.verdict}"><span>${esc(plain(x.label))}</span><span>${x.verdict === "pass" ? "Passed" : "Out"}</span></li>`).join("")}</ul>` : `<p class="quiet">Nothing tested recently.</p>`, {id: "recent", chip: "Recent"})}
+  ${blk("lab", "Survivor shelf", "Ideas that passed every test.", shelf, {id: "shelf", chip: "Shelf"})}
+  ${blk("lab", "Arena", "The lab bot on the demo account, with tiny bets.", arena(L.arena))}`;
 }
 function drawGrid(cv, run, prog) {
   const css = getComputedStyle(document.documentElement);
@@ -887,6 +1000,97 @@ function bindLock() {
   setTimeout(() => { const c = $("#code"); if (c) c.focus(); }, 250);
 }
 
+/* ---------- orientation: sticky jump chips, top-bar subtitle, scroll spy and one modest section reveal ----------
+   Chips and menu rows scroll to in-page anchors (never the hash), so tab routes, history and the reader Back stay as they
+   were. The chip bar pins under the top bar and its backdrop fades in as it pins (opacity only). Sections below the fold
+   rise in once (y 12px, opacity), never a per-card stagger. Reduced motion: no reveal, no tweens; the bar still pins. */
+const ORIENT = {secs: [], cur: null, bar: null, pick: null, hidden: new Set()};
+function orient(withReveal = true) {
+  $$("#view .jumpbar").forEach(x => x.remove());
+  const secs = $$("#view .blk[data-sec]");
+  Object.assign(ORIENT, {secs, cur: null, bar: null, pick: null});
+  if (secs.length >= 2) {
+    const bar = document.createElement("nav");
+    bar.className = "jumpbar"; bar.setAttribute("aria-label", "Sections on this screen");
+    bar.innerHTML = `<div class="jb-in">${secs.map(s => `<button type="button" data-jump="${s.id}">${esc(s.dataset.chip)}${s.dataset.count ? `<span class="num">${esc(s.dataset.count)}</span>` : ""}</button>`).join("")}</div>`;
+    const slot = $("#view .jb-slot");
+    if (slot) slot.replaceWith(bar); else secs[0].before(bar);
+    ORIENT.bar = bar;
+  }
+  document.documentElement.style.setProperty("--jb-h", (ORIENT.bar ? ORIENT.bar.offsetHeight : 0) + "px");
+  fitMore();
+  if (withReveal) reveal();
+  spy(true);
+}
+function setSub(t) {
+  const el = $("#topsub"); if (!el || el.textContent === t) return;
+  el.textContent = t;
+  if (t && moving()) { G.killTweensOf(el); G.fromTo(el, {autoAlpha: 0, y: 4}, {autoAlpha: 1, y: 0, duration: .24, ease: "power2.out", clearProps: "transform,opacity,visibility"}); }
+}
+function spy(force) {
+  const secs = ORIENT.secs.filter(s => s.isConnected);
+  if (!UNLOCKED || !secs.length) { setSub(""); return; }
+  if (MENU_OPEN) return;
+  const topB = $(".top").getBoundingClientRect().bottom, bar = ORIENT.bar;
+  if (bar) {
+    const pinned = scrollY > 0 && bar.getBoundingClientRect().top <= topB + 1;
+    if (pinned !== bar.classList.contains("pinned")) { bar.classList.toggle("pinned", pinned); document.body.classList.toggle("jb-pinned", pinned); }
+  }
+  const line = topB + (bar ? bar.offsetHeight : 0) + 32;
+  const atEnd = scrollY > 0 && innerHeight + scrollY >= document.documentElement.scrollHeight - 4;
+  let cur = secs[0];
+  for (const s of secs) if (s.getBoundingClientRect().top <= line) cur = s;
+  // a jumped-to section stays current only while it sits at the reading line (or the page cannot scroll further)
+  if (ORIENT.pick && (!ORIENT.pick.isConnected || (!atEnd && performance.now() - ORIENT.pickT > 1200 && Math.abs(ORIENT.pick.getBoundingClientRect().top - line) > 72))) ORIENT.pick = null;
+  if (ORIENT.pick) cur = ORIENT.pick;
+  else if (atEnd) cur = secs[secs.length - 1];
+  if (atEnd) ORIENT.hidden.forEach(showSec);                    // never leave the last section hidden
+  if (cur === ORIENT.cur && !force) return;
+  ORIENT.cur = cur;
+  setSub(cur.dataset.sec);
+  if (bar) {
+    let on = null;
+    bar.querySelectorAll("button").forEach(b => { const a = b.dataset.jump === cur.id; b.setAttribute("aria-current", a ? "true" : "false"); if (a) on = b; });
+    const inn = bar.firstElementChild;
+    if (on && (on.offsetLeft < inn.scrollLeft + 12 || on.offsetLeft + on.offsetWidth > inn.scrollLeft + inn.clientWidth - 12))
+      inn.scrollTo({left: Math.max(0, on.offsetLeft - 20), behavior: moving() && !force ? "smooth" : "auto"});
+  }
+}
+let SPY_RAF = 0;
+window.addEventListener("scroll", () => { if (!SPY_RAF) SPY_RAF = requestAnimationFrame(() => { SPY_RAF = 0; spy(); }); }, {passive: true});
+["wheel", "touchstart", "keydown"].forEach(t => window.addEventListener(t, e => {
+  if (t === "keydown" && !/^(Arrow|Page|Home|End| )/.test(e.key)) return;
+  ORIENT.pick = null;                                           // the user is scrolling again: follow the page
+}, {passive: true}));
+window.addEventListener("resize", () => { if (UNLOCKED && ORIENT.bar) document.documentElement.style.setProperty("--jb-h", ORIENT.bar.offsetHeight + "px"); });
+function showSec(s) {
+  if (!ORIENT.hidden.has(s)) return;
+  ORIENT.hidden.delete(s);
+  if (REVEAL_IO) REVEAL_IO.unobserve(s);
+  if (moving()) track(G.to(s, {autoAlpha: 1, y: 0, duration: .45, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+  else if (G) G.set(s, {clearProps: "transform,opacity,visibility"});
+}
+function reveal() {
+  if (REVEAL_IO) { REVEAL_IO.disconnect(); REVEAL_IO = null; }
+  ORIENT.hidden = new Set();
+  if (!moving() || !("IntersectionObserver" in window)) return;
+  const below = ORIENT.secs.filter(s => s.getBoundingClientRect().top > innerHeight - 8);
+  if (!below.length) return;
+  G.set(below, {autoAlpha: 0, y: 12});
+  below.forEach(s => ORIENT.hidden.add(s));
+  REVEAL_IO = new IntersectionObserver(ents => ents.forEach(en => { if (en.isIntersecting) showSec(en.target); }), {rootMargin: "0px 0px -6% 0px"});
+  below.forEach(s => REVEAL_IO.observe(s));
+}
+function jumpTo(id, focus) {
+  const el = document.getElementById(id); if (!el) return;
+  const sec = el.classList.contains("blk") ? el : el.closest(".blk");
+  if (sec) showSec(sec);
+  if (el.classList.contains("blk")) { ORIENT.pick = el; ORIENT.pickT = performance.now(); spy(true); }
+  el.scrollIntoView({behavior: moving() ? "smooth" : "auto", block: "start"});
+  const h = el.querySelector(".blk-h h2");
+  if (focus && h) h.focus({preventScroll: true});
+}
+
 /* ---------- routing, render + transitions ---------- */
 function route(h) {
   let r = decodeURIComponent((h || location.hash || "#today").slice(1));
@@ -928,18 +1132,19 @@ function render(opts = {}) {
   if (!UNLOCKED && MENU_OPEN) closeMenu({instant: true, focus: false});
   const paint = () => {
     killView();
-    if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; return; }
+    if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; ORIENT.secs = []; ORIENT.bar = null; setSub(""); document.body.classList.remove("jb-pinned"); return; }
     view.innerHTML = rt.tab === "dd" ? reader(rt.id) : ({today, news, insider, portfolio, deepdives, scorecard, watchlist, lab}[rt.tab])();
     CUR_TAB = rt.tab;
     if (rt.tab === "scorecard") bindScore();
     if (rt.tab === "portfolio") bindPort();
     if (rt.tab === "watchlist") bindWatch();
-    if (rt.tab === "insider") bindInsider();
     if (rt.tab === "today") bindToday();
     if (rt.tab === "lab") bindLab();
+    if (rt.tab === "dd") bindReader();
     $$("tr.go").forEach(tr => tr.onclick = e => { if (!e.target.closest("a")) location.hash = "#dd/" + encodeURIComponent(tr.dataset.dd); });
     if (ENTRANCE && rt.tab !== "lab") { ENTRANCE = false; entrance(); }
     if (opts.scroll != null) scrollTo(0, opts.scroll);
+    orient();
   };
   if (!moving() || !view.childElementCount || !(opts.dir || opts.fade)) { paint(); return; }
   G.killTweensOf(view);
@@ -961,7 +1166,7 @@ function titleFor(rt) {
 function setTitle(rt) {
   const el = $("#toptitle"), t = titleFor(rt);
   if (!el || el.textContent === t) return;
-  el.textContent = t;
+  el.textContent = t; setSub("");
   if (moving()) { G.killTweensOf(el); G.fromTo(el, {autoAlpha: 0, x: -4}, {autoAlpha: 1, x: 0, duration: .26, ease: "power2.out", clearProps: "transform,opacity,visibility"}); }
 }
 
@@ -1033,15 +1238,21 @@ function preview(k) {                                          // {meta, line, t
   return {line: "Lock this device", meta: ""};
 }
 const NAV_MAIN = ["today", "news", "insider", "portfolio", "deepdives", "scorecard", "watchlist"];
+function navSubs(name) {                                     // the open screen's sections, as calm indented rows
+  const secs = ORIENT.secs.filter(s => s.isConnected);
+  if (secs.length < 2) return "";
+  return `<div class="nm-subs" role="group" aria-label="Sections in ${esc(name)}">${secs.map(s =>
+    `<button type="button" class="nm-sub" data-sec-id="${esc(s.id)}"${s === ORIENT.cur ? ' aria-current="location"' : ""}>${esc(s.dataset.sec)}</button>`).join("")}</div>`;
+}
 function navRow(k, cur) {
   const p = preview(k), name = k === "lab" ? "Lab" : k === "settings" ? "Settings" : TAB_LABEL[k];
   const inner = `${navIco(k)}<span class="nm-txt"><span class="nm-top"><span class="nm-name">${esc(name)}</span>${p.meta ? `<span class="nm-meta">${esc(p.meta)}</span>` : ""}</span>
     <span class="nm-prev">${esc(p.line)}</span></span>${p.thumb || ""}`;
   return k === "settings" ? `<button class="nm-row" type="button" data-k="settings">${inner}</button>`
-    : `<a class="nm-row" href="#${k}" data-k="${k}"${k === cur ? ' aria-current="page"' : ""}>${inner}</a>`;
+    : `<a class="nm-row" href="#${k}" data-k="${k}"${k === cur ? ' aria-current="page"' : ""}>${inner}</a>${k === cur ? navSubs(name) : ""}`;
 }
 let MENU_OPEN = false;
-const menuEl = () => $("#navmenu"), menuRows = () => $$("#nm-list .nm-row");
+const menuEl = () => $("#navmenu"), menuRows = () => $$("#nm-list .nm-row, #nm-list .nm-sub");
 function renderMenu() {
   const rt = route(), cur = rt.tab === "dd" ? "deepdives" : rt.tab;
   $("#nm-list").innerHTML = `<div class="nm-inner">${NAV_MAIN.map(k => navRow(k, cur)).join("")}
@@ -1102,6 +1313,8 @@ const rubber = (d, lim) => Math.sign(d) * (1 - 1 / (Math.abs(d) * .55 / lim + 1)
   const root = menuEl(), panel = root.querySelector(".nm-panel"), list = $("#nm-list");
   root.addEventListener("click", e => {
     if (e.target.closest("[data-close]")) { e.preventDefault(); closeMenu(); return; }
+    const sub = e.target.closest(".nm-sub");
+    if (sub) { e.preventDefault(); if (panel._dragged) return; const id = sub.dataset.secId; closeMenu({focus: false}).then(() => jumpTo(id, true)); return; }
     const row = e.target.closest(".nm-row"); if (!row) return;
     if (panel._dragged) { e.preventDefault(); return; }
     if (row.dataset.k === "settings") { e.preventDefault(); closeMenu({focus: true}).then(() => settings()); return; }
@@ -1211,11 +1424,12 @@ function sheet(html) {
 }
 function settings() {
   const bg = sheet(`<h2 id="sh-t">Settings</h2>
-    <button class="btn danger" id="locknow" type="button">Lock Desk Buddy</button>
-    <p class="small muted">Hides the desk on this device until the passcode is entered again.</p>
-    <hr>
-    <a class="linkrow" href="#lab" id="labl"><span class="lr-txt"><b>Lab archive</b><span>The paused forex research lab, read-only.</span></span>${CHEV}</a>
-    <p class="small muted">Research notes, not advice. Desk Buddy can't buy, sell or move money. Days are Pacific time.</p>
+    <section class="sh-sec" aria-labelledby="sh-dev"><h3 id="sh-dev">This device</h3><p class="sh-sub">Hides the desk here until the passcode is entered again.</p>
+      <button class="btn danger" id="locknow" type="button">Lock Desk Buddy</button></section>
+    <section class="sh-sec" aria-labelledby="sh-arc"><h3 id="sh-arc">Archive</h3><p class="sh-sub">Older work you can still read.</p>
+      <a class="linkrow" href="#lab" id="labl"><span class="lr-txt"><b>Lab archive</b><span>The paused forex research lab, read-only.</span></span>${CHEV}</a></section>
+    <section class="sh-sec" aria-labelledby="sh-ab"><h3 id="sh-ab">About</h3>
+      <p class="sh-sub">Research notes, not advice. Desk Buddy is read-only and never moves money. Days are Pacific time.</p></section>
     <button class="btn outline" id="close" type="button">Close</button>`);
   bg.querySelector("#locknow").onclick = async () => { await bg.close(); lockApp(); };
   bg.querySelector("#labl").onclick = async e => { e.preventDefault(); await bg.close(); location.hash = "#lab"; };
