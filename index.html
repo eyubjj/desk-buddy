@@ -31,6 +31,9 @@
   </div>
   <div class="top-right">
     <span id="fresh" class="fresh" role="status">Loading</span>
+    <button id="searchbtn" class="icon-btn" type="button" aria-label="Search the desk" aria-haspopup="dialog" aria-expanded="false" aria-controls="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m16 16 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+    </button>
   </div>
 </header>
 <main id="view" aria-live="polite"></main>
@@ -43,6 +46,19 @@
       <button class="icon-btn nm-close" type="button" aria-label="Close menu" data-close><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>
     </div>
     <nav class="nm-list" id="nm-list" aria-label="Sections"></nav>
+  </div>
+</div>
+<div id="search" class="search" hidden>
+  <div class="srch-bg" data-sclose></div>
+  <div class="srch-panel" role="dialog" aria-modal="true" aria-label="Search the desk">
+    <div class="srch-field">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m16 16 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      <label class="sr" for="sq">Search the desk</label>
+      <input id="sq" type="search" role="combobox" aria-expanded="true" aria-controls="sr-list" aria-autocomplete="list" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="Ticker, company, sector, headline">
+      <button class="srch-cancel" type="button" data-sclose>Cancel</button>
+    </div>
+    <p id="sr-hint" class="srch-hint" aria-live="polite"></p>
+    <ul id="sr-list" class="srch-list" role="listbox" aria-label="Suggestions"></ul>
   </div>
 </div>
 <div id="tip" class="tip" role="tooltip" hidden></div>

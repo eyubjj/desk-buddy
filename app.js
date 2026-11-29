@@ -14,6 +14,11 @@ const GLOSS = [
   ["R", "The amount a trade risked. +2R means it won twice what it risked. −1R means it lost exactly what it risked."],
   ["backtest", "Running an idea on past prices to see how it would have done."],
   ["lab", "Where forex ideas that passed the backtest traded a demo account with tiny bets. Paused."],
+  ["study", "The note found enough to keep researching. Read the full note before forming any view."],
+  ["watch", "Interesting, but the evidence is not there yet. The desk keeps an eye on it."],
+  ["pass", "Not worth more research time right now."],
+  ["13F", "A quarterly report of the stock positions a large fund manages, filed up to 45 days after the quarter ends."],
+  ["Form 4", "A filing that shows a company's executive or director changing their own stake. It is due within two business days."],
 ];
 const TERMS = {}; GLOSS.forEach(([w, d]) => TERMS[w.toLowerCase()] = [w, d]);
 
@@ -58,6 +63,24 @@ function dayLabel(d, opts) {                                                    
   return dayNoon(d).toLocaleDateString("en-US", Object.assign({timeZone: DESK_TZ, month: "short", day: "numeric"}, opts));
 }
 const dayKey = t => dayLabel(deskDay(t), {weekday: "long"});
+const lowDay = d => dayLabel(d).replace(/^(Today|Yesterday)$/, m => m.toLowerCase());
+/* one freshness rule everywhere: the day a filing or post became public, counted in desk days ("filed 12 days ago") */
+const daysSince = d => Math.round((dayNoon(deskDay(new Date())) - dayNoon(d)) / 86400000);
+const agoDay = d => { const n = daysSince(d); return n <= 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`; };
+const dayOf = v => (String(v || "").match(/\d{4}-\d{2}-\d{2}/) || [null])[0];
+const longDay = d => dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK_TZ, weekday: "long", month: "short", day: "numeric"});
+/* the next close after which new prices can exist: today before 1 PM Pacific on a weekday, else the next weekday */
+function nextClose() {
+  const now = new Date(), today = deskDay(now), wd = d => dayNoon(d).getUTCDay();
+  const hour = +now.toLocaleString("en-US", {timeZone: DESK_TZ, hour: "numeric", hour12: false});
+  if (wd(today) >= 1 && wd(today) <= 5 && hour < 13) return {d: today, label: "today"};
+  let d = shiftDay(today, 1);
+  while (wd(d) === 0 || wd(d) === 6) d = shiftDay(d, 1);
+  return {d, label: d === shiftDay(today, 1) ? "tomorrow, " + dateShortD(d) : longDay(d)};
+}
+const closeWord = nc => nc.label === "today" ? "today's close" : nc.d === shiftDay(deskDay(new Date()), 1) ? "tomorrow's close"
+  : dayNoon(nc.d).toLocaleDateString("en-US", {timeZone: DESK_TZ, weekday: "long"}) + "'s close";
+const dateShortD = d => dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK_TZ, month: "short", day: "numeric"});
 function termify(html) {
   return html.replace(/\b(stop loss|profit target|win rate|spread|paper trade|safety brake|backtest|drawdown|edge|pip)\b/gi,
     m => `<span class="term" data-t="${esc(m.toLowerCase())}">${m}</span>`)
@@ -87,12 +110,19 @@ document.addEventListener("click", e => {
   if (t && TERMS[t.dataset.t]) {
     const [w, d] = TERMS[t.dataset.t];
     tip.innerHTML = `<b>${esc(w[0].toUpperCase() + w.slice(1))}</b>${esc(d)}`;
+    tip.setAttribute("aria-live", "polite");
     tip.hidden = false;
     if (moving()) G.fromTo(tip, {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .2, ease: "power2.out"});
     clearTimeout(tip._t); tip._t = setTimeout(() => tip.hidden = true, 7000);
     e.stopPropagation();
   } else tip.hidden = true;
 });
+document.addEventListener("keydown", e => {                   // term chips are buttons for the keyboard too
+  const t = e.target.closest && e.target.closest(".term[role=button]");
+  if (t && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); t.click(); }
+});
+// a word with a tap-to-explain meaning (research-only); never used inside a link
+const termTag = (key, html, cls = "") => `<span class="term tterm ${cls}" data-t="${esc(key.toLowerCase())}" role="button" tabindex="0" aria-label="${esc(TERMS[key.toLowerCase()] ? TERMS[key.toLowerCase()][0] : key)}: what it means">${html}</span>`;
 window.addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 4), {passive: true});
 
 /* ---------- crypto (AES-GCM envelope, PBKDF2-SHA256) ---------- */
@@ -136,7 +166,8 @@ function lockApp() {
   localStorage.removeItem(KEY_STORE);
   localStorage.removeItem(KDF_STORE);
   localStorage.removeItem("deskbuddy_data"); // leftover plaintext from the first public version
-  DATA = null; UNLOCKED = false; ENTRANCE = true;
+  localStorage.removeItem(SEEN_KEY); sessionStorage.removeItem(SEEN_BASE);
+  DATA = null; UNLOCKED = false; ENTRANCE = true; SECTOR = "";
   render({fade: true});
 }
 async function tryUnlock(pass) {
@@ -261,10 +292,13 @@ const dateLong = d => d ? dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK
 const VERDICT = {watch: ["Watch", "Keep an eye on it."], study: ["Study", "Read more before deciding."], pass: ["Pass", "Not worth more time now."]};
 // verdict tags share the research tones (study = strong, watch = mixed, pass = weak); the word is always shown
 const VD_TONE = {study: "tc-strong", watch: "tc-mixed", pass: "tc-weak"};
-const verdictTag = (v, plainTone) => `<span class="vd ${v ? "vd-" + esc(v) : "vd-none"}${v && !plainTone && VD_TONE[v] ? " tinted " + VD_TONE[v] : ""}">${v ? VERDICT[v][0] : "No verdict yet"}</span>`;
+const verdictTag = (v, plainTone, explain) => {
+  const cls = `vd ${v ? "vd-" + esc(v) : "vd-none"}${v && !plainTone && VD_TONE[v] ? " tinted " + VD_TONE[v] : ""}`;
+  return v && explain ? termTag(v, VERDICT[v][0], cls) : `<span class="${cls}">${v ? VERDICT[v][0] : "No verdict yet"}</span>`;
+};
 // inline markdown for note text: escape first, then bold, code and UNVERIFIED marks. No links are ever made from note text.
-const md = s => esc(plain(s)).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")
-  .replace(/\bUNVERIFIED\b/g, '<span class="unv">Unverified</span>');
+const md = s => esc(plain(s).replace(/^#{1,6}\s+/, "")).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "$1")
+  .replace(/\*\*|`/g, "").replace(/\bUNVERIFIED\b/g, '<span class="unv">Unverified</span>');
 // lead source links: public reading sources only (X posts and government filing sites), never anything else
 const SAFE_HOSTS = /^(?:(?:www\.)?(?:x|twitter)\.com|(?:[\w-]+\.)*(?:sec|house|senate)\.gov|fred\.stlouisfed\.org)$/i;
 function safeUrl(u) {
@@ -334,14 +368,15 @@ const xsTier = v => v == null || isNaN(v) ? "" : v >= 1 ? "tc-strong" : v <= -1 
 const DISP = {queue: "Queued for a note", covered: "Already has a note", ignore: "Noted, no action", other: ""};
 function leadItem(it, id) {
   const url = safeUrl(it.url);
-  const meta = [it.source ? esc(plain(it.source)) : "", it.post_date ? "posted " + esc(dateShort(it.post_date)) : "",
-    it.lag !== null && it.lag !== undefined && it.lag !== "" ? (String(it.lag) === "0" ? "same day" : esc(it.lag) + (/^\d+$/.test(String(it.lag)) ? (it.lag === "1" ? " day late" : " days late") : "")) : ""].filter(Boolean);
+  const pd = dayOf(it.post_date), filing = /13F|Form 4|EDGAR|PTR|filing/i.test(it.source || "");
+  const meta = [it.source ? esc(plain(it.source)) : "", pd ? `${filing ? "Filed" : "Posted"} ${esc(dateShortD(pd))}, ${agoDay(pd)}` : ""].filter(Boolean);
   const disp = it.disp_key ? DISP[it.disp_key] || plain(it.disposition) : (it.disposition ? plain(it.disposition) : "");
   const m = url ? mediaOf(it.url, url) : {}, mono = monoOf(it.source || hostOf(url), url);
   // card hierarchy: bold topic, a two-line summary, then the why / check / notes behind one "More"
   const extra = [it.why ? `<p class="lead-why">${md(it.why)}</p>` : "", it.verify ? `<p class="lead-check"><span>Check</span>${md(it.verify)}</p>` : "",
     ...(it.notes || []).map(n => `<p class="lead-note">${md(n)}</p>`)].join("");
-  return `<article class="lead ent${url ? " card" : ""}"${id ? ` id="${esc(id)}"` : ""}>
+  const tk = leadTicker(it);
+  return `<article class="lead ent${url ? " card" : ""}"${id ? ` id="${esc(id)}"` : ""}${tk ? ` data-tk="${esc(tk)}"` : ""}>
     <div class="lead-top"><h3 class="tk">${esc(plain(it.topic))}</h3>${disp ? `<span class="disp d-${esc(it.disp_key || "other")}">${esc(disp)}</span>` : ""}</div>
     <div class="nc-row"><div class="nc-body">${expand(it.what ? md(it.what) : "", extra, {cls: "lead-what"})}</div>${url && httpsOnly(m.img) ? thumbHTML(m, mono, "t-sq") : ""}</div>
     <div class="lead-meta"><span>${meta.join(" · ")}</span>${url ? `<a class="src pill stretch" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${httpsOnly(m.img) ? "" : favTile(m.fav, mono, "t-xs")}Open post${OUT_ICO}<span class="sr"> (opens in a new tab)</span></a>` : ""}</div>
@@ -357,21 +392,26 @@ function srcChips(src) {
   const seen = new Set(), out = [];
   (src || []).forEach(t => {
     const l = SRC_LABEL[t] || String(t).replace(/[_-]+/g, " ").replace(/\b(buy|sell|order)s?\b/gi, "").replace(/\s+/g, " ").trim().replace(/^./, c => c.toUpperCase());
-    if (l && !seen.has(l)) { seen.add(l); out.push(`<span class="schip">${esc(l)}</span>`); }
+    if (l && !seen.has(l)) {
+      seen.add(l);
+      const key = /^13F/.test(l) ? "13F" : /^Form 4/.test(l) ? "Form 4" : null;
+      out.push(key ? termTag(key, esc(l), "schip") : `<span class="schip">${esc(l)}</span>`);
+    }
   });
   return out.join("");
 }
-const freshLbl = d => d == null ? "" : d === 0 ? "Today" : d === 1 ? "1 day old" : `${d} days old`;
+// filed date when the desk's notes state it; otherwise the age of the underlying event, labelled as such
+const freshLbl = r => r.filed ? "Filed " + agoDay(r.filed) : r.freshness_days == null ? "" : r.freshness_days === 0 ? "From today" : `From ${r.freshness_days} day${r.freshness_days === 1 ? "" : "s"} ago`;
 const SIG_SHOWN = 5;                                           // the rest sit behind "Show all"
 function sigRow(r, leadIds, i) {
   const d = ddFor(r.ticker), lead = !d && leadIds[r.ticker], tone = tierOf(r.score)[1];
   const tk = d ? `<a class="sig-tk" href="#dd/${encodeURIComponent(d.id)}" aria-label="${esc(r.ticker)}: open the deep-dive">${esc(r.ticker)}</a>`
-    : lead ? `<button class="sig-tk" type="button" data-jump="${esc(lead)}" aria-label="${esc(r.ticker)}: jump to the lead">${esc(r.ticker)}</button>`
-    : `<span class="sig-tk plain">${esc(r.ticker)}</span>`;
+    : lead ? `<button class="sig-tk" type="button" data-jump="${esc(lead)}" aria-label="${esc(r.ticker)}: jump to the flagged lead">${esc(r.ticker)}</button>`
+    : `<button class="sig-tk" type="button" data-tk-sheet="${esc(r.ticker)}" aria-label="${esc(r.ticker)}: where it shows up on the desk">${esc(r.ticker)}</button>`;
   // one tone per row: the score band. The deep-dive verdict stays a neutral outline here so two colours never compete.
-  const fresh = r.freshness_days != null ? `<span class="sig-fresh num">${esc(freshLbl(r.freshness_days))}</span>` : "";
-  return `<li class="sig tc-${tone}"${i >= SIG_SHOWN ? " hidden" : ""}>
-    <div class="sig-top">${tk}<span class="sig-meta">${r.dd_verdict ? verdictTag(r.dd_verdict, true) : ""}</span>
+  const fl = freshLbl(r), fresh = fl ? `<span class="sig-fresh num">${esc(fl)}</span>` : "";
+  return `<li class="sig tc-${tone}" id="sig-${esc(r.ticker)}" data-tk="${esc(r.ticker)}"${i >= SIG_SHOWN ? " hidden" : ""}>
+    <div class="sig-top">${tk}<span class="sig-meta">${r.dd_verdict ? verdictTag(r.dd_verdict, true, true) : ""}</span>
       <span class="sig-score">${tierTag(r.score)}<span class="sig-bar" aria-hidden="true"><i style="transform:scaleX(${(r.score / 100).toFixed(2)})"></i></span><b class="num"><span class="sr">Score </span>${r.score}<span class="sr"> of 100</span></b></span></div>
     ${r.reason ? `<button class="sig-why" type="button" aria-expanded="false">${esc(plain(r.reason))}</button>` : ""}
     ${fresh || (r.sources || []).length ? `<div class="schips" aria-label="Freshness and sources">${fresh}${srcChips(r.sources)}</div>` : ""}
@@ -381,22 +421,33 @@ function signalsBody(leadIds) {
   const S = SIGNALS(), rows = S.rows || [];
   if (!rows.length) return `<p class="quiet ent">No research ranking yet. Research ranking, not trade signals.</p>`;
   const n = S.n_total || rows.length;
-  return `<p class="sig-note ent">Research ranking, not trade signals. ${n > rows.length ? `Top ${rows.length} of ${n}` : `${rows.length} name${rows.length === 1 ? "" : "s"}`}${S.as_of ? `, scored ${esc(dateShort(S.as_of))}` : ""}.</p>
+  return `${sectorBar()}<p class="sig-note ent">Research ranking, not trade signals. ${n > rows.length ? `Top ${rows.length} of ${n}` : `${rows.length} name${rows.length === 1 ? "" : "s"}`}${S.as_of ? `, scored ${esc(dateShort(S.as_of))}` : ""}.</p>
     ${TIER_LEGEND}
     <ol class="siglist ent" id="siglist">${rows.map((r, i) => sigRow(r, leadIds, i)).join("")}</ol>
     ${rows.length > SIG_SHOWN ? `<button class="showall" type="button" aria-controls="siglist" aria-expanded="false">Show all ${rows.length}</button>` : ""}`;
 }
+function showAllRanking(open, animate) {
+  const all = $(".showall"), extra = $$("#siglist .sig").slice(SIG_SHOWN);
+  if (!all) return;
+  extra.forEach(li => li.hidden = !open);
+  all.setAttribute("aria-expanded", open);
+  all.textContent = open ? "Show top " + SIG_SHOWN : "Show all " + $$("#siglist .sig").length;
+  if (open && animate && moving()) track(G.fromTo(extra, {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .3, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+}
 function bindToday() {
   $$(".sig-why").forEach(b => b.onclick = () => b.setAttribute("aria-expanded", b.getAttribute("aria-expanded") !== "true"));
   const all = $(".showall");
-  if (all) all.onclick = () => {
-    const open = all.getAttribute("aria-expanded") !== "true", extra = $$("#siglist .sig").slice(SIG_SHOWN);
-    extra.forEach(li => li.hidden = !open);
-    all.setAttribute("aria-expanded", open);
-    all.textContent = open ? "Show top " + SIG_SHOWN : "Show all " + $$("#siglist .sig").length;
-    if (open && moving()) track(G.fromTo(extra, {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .3, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
-    spy(true);
+  if (all) all.onclick = () => { showAllRanking(all.getAttribute("aria-expanded") !== "true", true); spy(true); };
+  $$(".secbar [data-sector]").forEach(b => b.onclick = () => { setSector(b.dataset.sector === SECTOR ? "" : b.dataset.sector, true); });
+  const x = $("#start .start-x");
+  if (x) x.onclick = () => {
+    try { localStorage.setItem(START_KEY, "1"); } catch (e) {}
+    const card = $("#start"), done = () => { card.remove(); orient(false); };
+    if (!moving()) return done();
+    track(G.to(card, {autoAlpha: 0, scale: .97, duration: .18, ease: "power2.in", transformOrigin: "50% 0%", onComplete: done}));
   };
+  applySector(false);
+  fillSince();
 }
 function today() {
   const I = INV(), days = I.leads || [], latest = days[0];
@@ -407,13 +458,13 @@ function today() {
   };
   let body, nLeads = 0;
   if (!days.length) {
-    body = `<div class="empty ent"><b>No leads yet.</b>The scan reads the daily sources each weekday morning. Next scan: ${esc(nextScan())}.</div>`;
+    body = `<div class="empty ent"><b>Nothing flagged yet.</b>The scan reads the daily sources each weekday morning. Next scan: ${esc(nextScan())}.</div>`;
   } else {
     body = days.map((d, i) => {
       const n = d.n_items || d.items.length; nLeads += n;
-      return `${days.length > 1 || i > 0 ? `<h3 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${n} lead${n === 1 ? "" : "s"}</span></h3>` : ""}
-        ${d.scanned && i === 0 ? `<p class="scanned ent">Scanned ${esc(plain(d.scanned))}</p>` : ""}
-        <div class="leads">${d.items.length ? d.items.map(it => leadItem(it, idFor(it))).join("") : `<p class="quiet">Nothing worth noting.</p>`}</div>`;
+      return `${days.length > 1 || i > 0 ? `<h3 class="day ent">${esc(dayLabel(d.date, {weekday: "long"}))}<span>${n} flagged</span></h3>` : ""}
+        <div class="leads">${d.items.length ? d.items.map(it => leadItem(it, idFor(it))).join("") : `<p class="quiet">Nothing worth noting.</p>`}</div>
+        ${d.scanned && i === 0 ? `<details class="howgot ent"><summary>How this was gathered</summary><p>Read from ${esc(plain(d.scanned))}.</p></details>` : ""}`;
     }).join("");
   }
   const sub = `${esc(fullDate)}. Leads tell us where to look, never what to own.`;
@@ -428,11 +479,373 @@ function today() {
       <li><a href="#deepdives"><span class="k">Waiting for a note</span><span class="v num">${(I.queue || []).length}</span>${CHEV}</a></li>
       <li><a href="#scorecard"><span class="k">Picks vs SPY</span><span class="v">${sc.length ? `<span class="num">${ahead} of ${sc.length}</span> ahead` : "None yet"}</span>${CHEV}</a></li>
     </ul>`;
-  return `<h1 class="page-title ent">Today</h1><p class="page-sub ent">${sub}</p><div class="jb-slot"></div>
+  const fl = flaggedName();
+  return `<h1 class="page-title ent">Today</h1><p class="page-sub ent">${sub}</p>${takeaway()}${startHere()}<div class="jb-slot"></div>
     ${blk("today", "Top research picks", "Names where the public evidence lines up best, scored out of 100.", picks, {chip: "Top picks", id: "picks", count: (S.rows || []).length || null})}
-    ${blk("today", "New leads", "What the morning scan flagged. Tap More for the why.", body, {id: "leads", count: nLeads || null})}
+    ${blk("today", fl, "Leads the morning scan picked out. Tap More for the why.", body, {id: "leads", chip: "Flagged", count: nLeads || null})}
     ${blk("today", "Worth reading", "Shortcuts to the latest note, headlines and filings.", desk, {id: "reading"})}${notAdvice}`;
 }
+
+/* ---------- "Flagged today": the leads are new to the desk, not new to the world ---------- */
+function flaggedName() {
+  const d = (INV().leads || [])[0];
+  if (!d || d.date === deskDay(new Date())) return "Flagged today";
+  return "Flagged " + dayLabel(d.date, {weekday: "long"}).replace(/^Yesterday$/, "yesterday");
+}
+
+/* ---------- Today takeaway: one human line, plus what changed since this device last opened the desk ----------
+   The last-seen snapshot (ranking scores, flagged topics, filing keys, deep-dive ids) is stored on this device only,
+   AES-GCM encrypted with the same device key as the desk. No network, no identifiers. */
+const SEEN_KEY = "deskbuddy_seen", SEEN_BASE = "deskbuddy_seen_base", START_KEY = "deskbuddy_start_done";
+const tlist = a => a.length <= 2 ? a.join(" and ") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
+const insKeys = () => (INSIDER().days || []).flatMap(d => d.sections.flatMap(s => s.items.map(it => `${s.key}|${plain(it.who || "")}|${it.filed || d.date}`)));
+function snapNow() {
+  return {t: Date.now(), rank: Object.fromEntries((SIGNALS().rows || []).map(r => [r.ticker, r.score])),
+    leads: (INV().leads || []).flatMap(d => d.items.map(it => d.date + "|" + plain(it.topic))),
+    filings: insKeys(), dds: (INV().deepdives || []).map(d => d.id)};
+}
+function takeaway() {
+  const rows = SIGNALS().rows || [], top = rows[0], today = deskDay(new Date());
+  const ld = (INV().leads || [])[0], nFlag = ld && ld.date === today ? (ld.n_items || ld.items.length) : 0;
+  const idd = (INSIDER().days || [])[0], nFil = idd && idd.date === today ? idd.n_items : 0;
+  const nDd = (INV().deepdives || []).filter(d => d.date === today).length;
+  const fresh = [nFlag ? `${nFlag} flagged` : "", nFil ? plural(nFil, "filing") : "", nDd ? plural(nDd, "deep-dive") : ""].filter(Boolean);
+  let one;
+  if (!top) one = "No ranking yet today.";
+  else {
+    const d = ddFor(top.ticker), [, k, w] = tierOf(top.score);
+    const name = d ? `<a href="#dd/${encodeURIComponent(d.id)}">${esc(top.ticker)}</a>` : `<button type="button" class="tklink" data-tk-sheet="${esc(top.ticker)}">${esc(top.ticker)}</button>`;
+    one = `Best-supported name: ${name}, <span class="tw tc-${k}">${w} research ${top.score}</span>${top.dd_verdict ? `, verdict ${VERDICT[top.dd_verdict][0]}` : ", no note yet"}.`;
+  }
+  return `<section class="takeaway ent" aria-label="Today in two lines"><p class="tk-1">${one}${fresh.length ? ` New today: ${fresh.join(", ")}.` : ""}</p>
+    <p class="tk-2" id="since"><span class="dot" aria-hidden="true"></span><span class="since-t">Checking what changed…</span></p></section>`;
+}
+function sinceWhen(t) {
+  const d = deskDay(t), today = deskDay(new Date());
+  if (d === today) return "Since earlier today";
+  if (d === shiftDay(today, -1)) return "Since yesterday";
+  return daysSince(d) < 7 ? "Since " + dayNoon(d).toLocaleDateString("en-US", {timeZone: DESK_TZ, weekday: "long"}) : "Since " + dateShortD(d);
+}
+function diffLine(base) {
+  if (!base) return "First visit on this device. From your next visit, this line shows what changed.";
+  const now = snapNow(), parts = [];
+  const br = base.rank || {}, nr = now.rank;
+  const added = Object.keys(nr).filter(t => !(t in br)), gone = Object.keys(br).filter(t => !(t in nr));
+  const moves = Object.keys(nr).filter(t => t in br && nr[t] !== br[t]).map(t => [t, nr[t] - br[t]]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  if (added.length) parts.push(`${tlist(added.slice(0, 3))}${added.length > 3 ? ` and ${added.length - 3} more` : ""} new in the ranking`);
+  if (gone.length) parts.push(`${tlist(gone.slice(0, 3))} dropped out`);
+  if (moves.length) parts.push(moves.slice(0, 2).map(([t, dl]) => `${t} ${dl > 0 ? "up" : "down"} ${Math.abs(dl)}`).join(", "));
+  const nd = now.dds.filter(x => !(base.dds || []).includes(x)).length, nf = now.filings.filter(x => !(base.filings || []).includes(x)).length;
+  const nl = now.leads.filter(x => !(base.leads || []).includes(x)).length;
+  if (nd) parts.push(plural(nd, "new deep-dive"));
+  if (nf) parts.push(plural(nf, "new filing"));
+  if (nl) parts.push(`${nl} newly flagged`);
+  return parts.length ? `${sinceWhen(base.t)}: ${parts.join(" · ")}.` : `${sinceWhen(base.t)}: nothing new on the desk.`;
+}
+async function seenKey() {
+  const raw = localStorage.getItem(KEY_STORE);
+  return raw ? crypto.subtle.importKey("raw", b64dec(raw), {name: "AES-GCM"}, false, ["encrypt", "decrypt"]) : null;
+}
+async function sealSeen(obj, key) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({name: "AES-GCM", iv}, key, new TextEncoder().encode(JSON.stringify(obj)));
+  return b64enc(iv) + "." + b64enc(ct);
+}
+async function openSeen(blob, key) {
+  if (!blob || blob === "none") return null;
+  const [iv, ct] = blob.split(".");
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name: "AES-GCM", iv: b64dec(iv)}, key, b64dec(ct))));
+}
+let SEEN_BUSY = false;
+async function fillSince() {
+  const el = $("#since .since-t"); if (!el || SEEN_BUSY) return;
+  SEEN_BUSY = true;
+  let base = null;
+  try {
+    const key = await seenKey();
+    if (key) {
+      // the comparison point is fixed for this session (set on its first Today view), so reloads keep the same diff
+      let blob = sessionStorage.getItem(SEEN_BASE);
+      if (blob == null) { blob = localStorage.getItem(SEEN_KEY) || "none"; sessionStorage.setItem(SEEN_BASE, blob); }
+      try { base = await openSeen(blob, key); } catch (e) { base = null; }
+      localStorage.setItem(SEEN_KEY, await sealSeen(snapNow(), key));
+    }
+  } catch (e) { base = null; }
+  SEEN_BUSY = false;
+  const cur = $("#since .since-t"); if (!cur) return;
+  cur.textContent = diffLine(base);
+  if (moving()) track(G.fromTo(cur, {autoAlpha: 0}, {autoAlpha: 1, duration: .24, ease: "power1.out", clearProps: "opacity,visibility"}));
+}
+function startHere() {
+  try { if (localStorage.getItem(START_KEY)) return ""; } catch (e) { return ""; }
+  const top = (SIGNALS().rows || []).map(r => ddFor(r.ticker)).find(Boolean) || (INV().deepdives || [])[0], nc = nextClose();
+  const sc = (INV().scorecard || []).some(r => r.excess != null);
+  return `<section class="start ent" id="start" aria-labelledby="start-h">
+    <div class="start-top"><h2 id="start-h">Start here</h2><button class="start-x" type="button" aria-label="Dismiss the start here card">Got it</button></div>
+    <ol class="start-l">
+      <li><a href="${top ? "#dd/" + encodeURIComponent(top.id) : "#deepdives"}"><b>${top ? `Read ${esc(top.ticker)}'s deep-dive` : "Open a deep-dive"}</b><span>The summary fits on one screen. Open only the parts you need.</span>${CHEV}</a></li>
+      <li><a href="#insider"><b>See what insiders filed</b><span>Congress, company insiders and large funds, each with its filing date.</span>${CHEV}</a></li>
+      <li><a href="#scorecard"><b>${sc ? "Check the Scorecard" : `Check the Scorecard after ${esc(closeWord(nc))}`}</b><span>How flagged names did against SPY.</span>${CHEV}</a></li>
+    </ol></section>`;
+}
+
+/* ---------- sectors: tags inferred at build time from what the desk's own notes say (never invented) ---------- */
+const DESK = () => (DATA && DATA.desk) || {names: {}, sectors: {}, sector_list: []};
+let SECTOR = "";
+const inSector = (t, name) => ((DESK().sectors || {})[t] || []).includes(name);
+function sectorBar() {
+  const L = DESK().sector_list || [];
+  if (!L.length) return "";
+  return `<div class="secbar ent" role="group" aria-label="Filter by sector"><div class="sb-in">
+    <button type="button" data-sector="" aria-pressed="${!SECTOR}">All</button>${L.map(x => `<button type="button" data-sector="${esc(x.name)}" aria-pressed="${SECTOR === x.name}">${esc(x.name)}<span class="num">${x.n}</span></button>`).join("")}</div></div>
+    <div class="secnote" id="secnote" aria-live="polite" hidden></div>`;
+}
+function setSector(name, animate) {
+  SECTOR = name || "";
+  $$(".secbar [data-sector]").forEach(b => b.setAttribute("aria-pressed", b.dataset.sector === SECTOR));
+  applySector(animate);
+  spy(true);
+}
+function applySector(animate) {
+  const note = $("#secnote"), rows = $$("#siglist .sig"), leads = $$("#s-today-leads .lead"), all = $(".showall");
+  if (!rows.length && !leads.length && !note) return;
+  const on = !!SECTOR, keep = el => !on || inSector(el.dataset.tk, SECTOR);
+  rows.forEach(li => li.classList.toggle("fx-out", !keep(li)));
+  leads.forEach(el => el.classList.toggle("fx-out", !keep(el)));
+  if (all) all.hidden = on;
+  if (on) rows.forEach(li => li.hidden = false);                // a filter shows every match; Show all keeps its own state
+  else showAllRanking(!!all && all.getAttribute("aria-expanded") === "true", false);
+  if (!note) return;
+  if (!on) { note.hidden = true; note.innerHTML = ""; }
+  else {
+    const nr = rows.filter(keep).length, nl = leads.filter(keep).length;
+    const here = new Set([...rows, ...leads].map(x => x.dataset.tk));
+    const else_ = Object.keys(DESK().sectors || {}).filter(t => inSector(t, SECTOR) && !here.has(t)).sort();
+    note.innerHTML = `<p><b>${esc(SECTOR)}</b>: ${nr ? `${nr} of ${rows.length} ranked name${rows.length === 1 ? "" : "s"}` : "no ranked names"}${nl ? `, ${nl} flagged` : ""}. <button type="button" class="clearsec">Show all sectors</button></p>
+      ${else_.length ? `<p class="else">Elsewhere on the desk: <span class="chips">${else_.map(tickerChip).join("")}</span></p>` : ""}`;
+    note.hidden = false;
+    note.querySelector(".clearsec").onclick = () => setSector("", true);
+  }
+  if (animate && moving()) {
+    const vis = [...rows, ...leads].filter(x => !x.classList.contains("fx-out") && !x.hidden);
+    track(G.fromTo([note, ...vis.slice(0, 10)].filter(x => x && !x.hidden), {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .22, stagger: .02, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+  }
+}
+function openSector(name) { SECTOR = name; go("#today", "s-today-picks"); if (CUR_TAB === "today") setSector(name, true); }
+
+/* ---------- where a ticker shows up on the desk (ticker sheet and the deep-dive footer share this) ---------- */
+const newsId = (di, si, ii) => `n-${di}-${si}-${ii}`, insId = (di, si, ii, note) => `i-${di}-${si}-${note ? "n" : ""}${ii}`;
+function mentions(t) {
+  const out = {rank: null, dd: ddFor(t), sc: (INV().scorecard || []).find(r => r.ticker === t) || null, news: [], ins: [], leads: []};
+  const rows = SIGNALS().rows || [], i = rows.findIndex(r => r.ticker === t);
+  if (i >= 0) out.rank = {i, r: rows[i], n: rows.length};
+  (NEWS().days || []).forEach((d, di) => d.sections.forEach((s, si) => s.items.forEach((it, ii) => {
+    if ((it.tickers || []).includes(t)) out.news.push({label: plain(it.headline), sub: [it.source ? plain(it.source) : "", dayLabel(d.date)].filter(Boolean).join(" · "), hash: "#news", id: newsId(di, si, ii)});
+  })));
+  (INSIDER().days || []).forEach((d, di) => d.sections.forEach((s, si) => {
+    s.items.forEach((it, ii) => { if ((it.tickers || []).includes(t)) out.ins.push({label: plain(it.who || INS_SEC[s.key]?.[0] || "Filing"), sub: [INS_SHORT[s.key] || plain(s.label), it.filed ? "filed " + agoDay(it.filed) : ""].filter(Boolean).join(" · "), hash: "#insider", id: insId(di, si, ii)}); });
+    (s.notes || []).forEach((n, ii) => { if ((n.tickers || []).includes(t)) out.ins.push({label: "Note on other filings", sub: INS_SHORT[s.key] || plain(s.label), hash: "#insider", id: insId(di, si, ii, true)}); });
+  }));
+  (INV().leads || []).forEach(d => d.items.forEach(it => { if (leadTicker(it) === t) out.leads.push({label: plain(it.topic), sub: "Flagged " + lowDay(d.date), hash: "#today", id: "lead-" + t}); }));
+  return out;
+}
+const relRow = (label, sub, hash, id) => `<li><button type="button" class="relrow" data-go="${esc(hash)}"${id ? ` data-target="${esc(id)}"` : ""}><span class="rel-t">${esc(label)}</span>${sub ? `<span class="rel-s">${esc(sub)}</span>` : ""}${CHEV}</button></li>`;
+const relNone = txt => `<li class="rel-none">${esc(txt)}</li>`;
+function relatedHTML(t, o = {}) {
+  const M = mentions(t), parts = [];
+  const group = (title, body) => `<div class="relg"><h3>${esc(title)}</h3><ul class="rel">${body}</ul></div>`;
+  if (M.rank) {
+    const [, , w] = tierOf(M.rank.r.score);
+    parts.push(group("Today's ranking", relRow(`#${M.rank.i + 1} of ${M.rank.n} · ${w} research ${M.rank.r.score}`, M.rank.r.dd_verdict ? "Verdict " + VERDICT[M.rank.r.dd_verdict][0] : "No note yet", "#today", "sig-" + t)));
+  } else parts.push(group("Today's ranking", relNone("Not in today's ranking.")));
+  if (!o.inReader) parts.push(group("Deep-dive", M.dd ? relRow(`${M.dd.ticker} deep-dive`, [M.dd.verdict ? VERDICT[M.dd.verdict][0] : "", dateLong(M.dd.date)].filter(Boolean).join(" · "), "#dd/" + encodeURIComponent(M.dd.id)) : relNone("No deep-dive yet.")));
+  const sc = M.sc;
+  parts.push(group("Scorecard", sc ? relRow(sc.excess != null ? `${pct(sc.excess)} vs SPY` : `Flagged ${dateShortD(sc.flagged)} at ${price(sc.flag_price)}`,
+    sc.excess != null ? `Since ${dateShort(sc.flagged)}` : `Prices after ${nextClose().label === "today" ? "today's close" : "the close on " + longDay(nextClose().d)}`, "#scorecard", "sc-" + t) : relNone("Not on the scorecard.")));
+  parts.push(group(`News${M.news.length ? " · " + M.news.length : ""}`, M.news.length ? M.news.map(x => relRow(x.label, x.sub, x.hash, x.id)).join("") : relNone("Not in the latest news.")));
+  parts.push(group(`Insider${M.ins.length ? " · " + M.ins.length : ""}`, M.ins.length ? M.ins.map(x => relRow(x.label, x.sub, x.hash, x.id)).join("") : relNone("No insider filings mention it.")));
+  if (!o.inReader || M.leads.length) parts.push(group("Flagged", M.leads.length ? M.leads.slice(0, 3).map(x => relRow(x.label, x.sub, x.hash, x.id)).join("") : relNone("Not flagged lately.")));
+  return `<div class="related">${parts.join("")}</div>`;
+}
+function tickerSheet(t) {
+  const D = DESK(), M = mentions(t), name = (M.dd && plain(M.dd.company)) || (D.names || {})[t] || "", secs = (D.sectors || {})[t] || [];
+  const bg = sheet(`<div class="tks-head"><h2 id="sh-t">${esc(t)}</h2>${M.dd && M.dd.verdict ? verdictTag(M.dd.verdict, false, true) : ""}</div>
+    ${name ? `<p class="desc">${esc(name)}</p>` : `<p class="desc">Where ${esc(t)} shows up on the desk.</p>`}
+    ${secs.length ? `<div class="tks-secs" role="group" aria-label="Sectors">${secs.map(x => `<button type="button" class="secpill" data-sector-go="${esc(x)}">${esc(x)}</button>`).join("")}</div>` : ""}
+    ${relatedHTML(t)}
+    <button class="btn outline" id="close" type="button">Close</button>`);
+  bg.querySelector("#close").onclick = () => bg.close();
+  bg.addEventListener("click", async e => {
+    const g = e.target.closest("[data-go]"), sp = e.target.closest("[data-sector-go]");
+    if (!g && !sp) return;
+    e.preventDefault();
+    await bg.close();
+    if (sp) openSector(sp.dataset.sectorGo); else go(g.dataset.go, g.dataset.target);
+  });
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-tk-sheet]");
+  if (b && !e.target.closest(".sheet")) { e.preventDefault(); tickerSheet(b.dataset.tkSheet); return; }
+  const g = e.target.closest("#view [data-go]");
+  if (g) { e.preventDefault(); go(g.dataset.go, g.dataset.target); }
+});
+
+/* ---------- go somewhere and land on one item (search, sheet and footer rows); Back keeps working through the hash ---------- */
+let PENDING = null;
+function go(hash, target) {
+  if (curHash() === hash) { if (target) landOn(target, true); return; }
+  PENDING = target || null;
+  location.hash = hash;
+}
+function landOn(id, smooth) {
+  const el = document.getElementById(id); if (!el) return;
+  if (el.classList.contains("fx-out")) setSector("", false);
+  if (el.matches("#siglist .sig[hidden]")) showAllRanking(true, false);
+  const det = el.closest("details"); if (det) det.open = true;
+  jumpTo(id, false, smooth);
+  if (!el.classList.contains("blk")) {
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 1700);
+  }
+}
+
+/* ---------- search: tickers, companies, sectors, headlines, filings, notes and flagged leads ---------- */
+const S_KIND = {ticker: "Ticker", sector: "Sector", note: "Deep-dive", news: "News", insider: "Insider", lead: "Flagged"};
+function searchIndex() {
+  const out = [], D = DESK(), seen = new Set(), add = e => out.push(e);
+  const tk = t => {
+    if (!t || seen.has(t)) return; seen.add(t);
+    const nm = (ddFor(t) && plain(ddFor(t).company)) || (D.names || {})[t] || "", secs = (D.sectors || {})[t] || [];
+    add({k: "ticker", label: t, sub: [nm, secs.join(", ")].filter(Boolean).join(" · "), hay: `${t} ${nm} ${secs.join(" ")}`, run: () => tickerSheet(t), tk: t});
+  };
+  (SIGNALS().rows || []).forEach(r => tk(r.ticker));
+  (INV().deepdives || []).forEach(d => tk(d.ticker));
+  (INV().scorecard || []).forEach(r => tk(r.ticker));
+  (INV().leads || []).forEach(d => d.items.forEach(it => tk(leadTicker(it))));
+  (INSIDER().days || []).forEach(d => d.sections.forEach(s => [...s.items, ...(s.notes || [])].forEach(it => (it.tickers || []).forEach(tk))));
+  (NEWS().days || []).forEach(d => d.sections.forEach(s => s.items.forEach(it => (it.tickers || []).forEach(tk))));
+  (D.sector_list || []).forEach(x => add({k: "sector", label: x.name, sub: plural(x.n, "name"), hay: x.name, run: () => openSector(x.name)}));
+  (INV().deepdives || []).forEach(d => add({k: "note", label: `${d.ticker} deep-dive`, sub: [plain(d.company || ""), d.verdict ? VERDICT[d.verdict][0] : ""].filter(Boolean).join(" · "),
+    hay: `${d.ticker} ${plain(d.company || "")} deep-dive note ${d.sector || ""}`, run: () => go("#dd/" + encodeURIComponent(d.id))}));
+  (NEWS().days || []).forEach((d, di) => d.sections.forEach((s, si) => s.items.forEach((it, ii) => add({k: "news", label: plain(it.headline), sub: [it.source ? plain(it.source) : "", dayLabel(d.date)].filter(Boolean).join(" · "),
+    hay: `${plain(it.headline)} ${plain(it.source || "")} ${(it.tickers || []).join(" ")}`, run: () => go("#news", newsId(di, si, ii))}))));
+  (INSIDER().days || []).forEach((d, di) => d.sections.forEach((s, si) => s.items.forEach((it, ii) => add({k: "insider", label: plain(it.who || INS_SEC[s.key]?.[0] || "Filing"),
+    sub: [INS_SHORT[s.key] || plain(s.label), (it.tickers || []).slice(0, 4).join(", ")].filter(Boolean).join(" · "),
+    hay: `${plain(it.who || "")} ${(it.tickers || []).join(" ")} ${INS_SHORT[s.key] || ""} ${plain(it.text || "").slice(0, 240)}`, run: () => go("#insider", insId(di, si, ii))}))));
+  const firstLead = {};
+  (INV().leads || []).forEach(d => d.items.forEach(it => {
+    const t = leadTicker(it), id = t && !firstLead[t] ? (firstLead[t] = "lead-" + t) : "s-today-leads";
+    add({k: "lead", label: plain(it.topic), sub: "Flagged " + lowDay(d.date), hay: `${plain(it.topic)} ${plain(it.what || "")}`, run: () => go("#today", id)});
+  }));
+  out.forEach(e => e.low = e.hay.toLowerCase());
+  return out;
+}
+const S_ORDER = {ticker: 0, sector: 1, note: 2, news: 3, insider: 4, lead: 5};
+function searchFind(q) {
+  q = q.trim().toLowerCase();
+  if (!q) return [];
+  const words = q.split(/\s+/), re = new RegExp("(?:^|[^a-z0-9])" + words[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return (SEARCH_IX || []).map(e => {
+    if (!words.every(w => e.low.includes(w))) return null;
+    let sc = 10;
+    if (e.k === "ticker" && e.label.toLowerCase() === q) sc = 100;
+    else if (e.label.toLowerCase().startsWith(q)) sc = 70;
+    else if (re.test(e.low)) sc = 40;
+    return {e, sc};
+  }).filter(Boolean).sort((a, b) => b.sc - a.sc || S_ORDER[a.e.k] - S_ORDER[b.e.k]).slice(0, 8).map(x => x.e);
+}
+let SEARCH_IX = null, SEARCH_RES = [], SEARCH_SEL = -1, SEARCH_OPEN = false, SEARCH_PREV = null;
+function hl(label, q) {
+  const i = q ? label.toLowerCase().indexOf(q.trim().toLowerCase()) : -1;
+  return i < 0 || !q.trim() ? esc(label) : esc(label.slice(0, i)) + "<mark>" + esc(label.slice(i, i + q.trim().length)) + "</mark>" + esc(label.slice(i + q.trim().length));
+}
+function searchPaint() {
+  const q = $("#sq").value, list = $("#sr-list"), hint = $("#sr-hint");
+  SEARCH_RES = searchFind(q); SEARCH_SEL = SEARCH_RES.length ? 0 : -1;
+  if (!q.trim()) {
+    const top = (SIGNALS().rows || []).slice(0, 3).map(r => r.ticker), secs = DESK().sector_list || [];
+    SEARCH_RES = [...top.map(t => SEARCH_IX.find(e => e.k === "ticker" && e.tk === t)).filter(Boolean)];
+    SEARCH_SEL = -1;
+    hint.innerHTML = `Tickers, companies, sectors, headlines, filings and notes.${secs.length ? `<span class="sr-secs">${secs.map(x => `<button type="button" class="secpill" data-sector-go="${esc(x.name)}">${esc(x.name)}</button>`).join("")}</span>` : ""}`;
+    hint.hidden = false;
+  } else if (!SEARCH_RES.length) {
+    const ex = (SIGNALS().rows || [])[0], sx = (DESK().sector_list || [])[0];
+    hint.innerHTML = `No matches for “${esc(q.trim())}”.${ex || sx ? ` Try ${ex ? `a ticker such as ${esc(ex.ticker)}` : ""}${ex && sx ? ", or " : ""}${sx ? `a sector such as ${esc(sx.name)}` : ""}.` : ""}`;
+    hint.hidden = false;
+  } else hint.hidden = true;
+  list.innerHTML = SEARCH_RES.map((e, i) => `<li role="option" id="sro-${i}" aria-selected="${i === SEARCH_SEL}" data-i="${i}">
+    <span class="sro-main"><span class="sro-t">${hl(e.label, q)}</span>${e.sub ? `<span class="sro-s">${esc(e.sub)}</span>` : ""}</span><span class="sro-k">${S_KIND[e.k]}</span></li>`).join("");
+  if (!q.trim() && SEARCH_RES.length) list.insertAdjacentHTML("afterbegin", `<li class="sr-cap" role="presentation">Top of today's ranking</li>`);
+  $("#sq").setAttribute("aria-activedescendant", SEARCH_SEL >= 0 ? "sro-" + SEARCH_SEL : "");
+}
+function searchSel(i) {
+  if (!SEARCH_RES.length) return;
+  SEARCH_SEL = (i + SEARCH_RES.length) % SEARCH_RES.length;
+  $$("#sr-list [role=option]").forEach(li => li.setAttribute("aria-selected", +li.dataset.i === SEARCH_SEL));
+  const li = $("#sro-" + SEARCH_SEL); if (li) li.scrollIntoView({block: "nearest"});
+  $("#sq").setAttribute("aria-activedescendant", "sro-" + SEARCH_SEL);
+}
+async function searchPick(i) {
+  const e = SEARCH_RES[i]; if (!e) return;
+  await closeSearch(false);
+  e.run();
+}
+function openSearch() {
+  if (!UNLOCKED || SEARCH_OPEN) return;
+  if (MENU_OPEN) closeMenu({instant: true, focus: false});
+  SEARCH_OPEN = true; SEARCH_PREV = document.activeElement;
+  SEARCH_IX = searchIndex();
+  const root = $("#search"), panel = root.querySelector(".srch-panel"), bg = root.querySelector(".srch-bg");
+  root.hidden = false; setInert(true); $("#searchbtn").setAttribute("aria-expanded", "true");
+  $("#sq").value = ""; searchPaint();
+  if (moving()) {
+    G.killTweensOf([panel, bg]);
+    G.fromTo(bg, {opacity: 0}, {opacity: 1, duration: .18, ease: "power1.out"});
+    G.fromTo(panel, {opacity: 0, y: -8}, {opacity: 1, y: 0, duration: .2, ease: "power2.out", clearProps: "transform,opacity"});
+  }
+  $("#sq").focus();
+}
+function closeSearch(restoreFocus = true) {
+  if (!SEARCH_OPEN) return Promise.resolve();
+  SEARCH_OPEN = false;
+  const root = $("#search"), panel = root.querySelector(".srch-panel"), bg = root.querySelector(".srch-bg");
+  setInert(false); $("#searchbtn").setAttribute("aria-expanded", "false");
+  return new Promise(res => {
+    const done = () => { root.hidden = true; if (G) G.set([panel, bg], {clearProps: "all"}); if (restoreFocus && SEARCH_PREV && SEARCH_PREV.focus) SEARCH_PREV.focus({preventScroll: true}); res(); };
+    if (!moving()) return done();
+    G.to(panel, {opacity: 0, y: -6, duration: .14, ease: "power1.in"});
+    G.to(bg, {opacity: 0, duration: .16, ease: "power1.in", onComplete: done});
+  });
+}
+(function bindSearch() {
+  const root = $("#search"), q = $("#sq");
+  if (!root) return;
+  q.addEventListener("input", searchPaint);
+  q.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown") { e.preventDefault(); searchSel(SEARCH_SEL + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); searchSel(SEARCH_SEL - 1); }
+    else if (e.key === "Enter") { e.preventDefault(); if (SEARCH_SEL >= 0) searchPick(SEARCH_SEL); else if (SEARCH_RES.length === 1) searchPick(0); }
+    else if (e.key === "Escape") { e.preventDefault(); closeSearch(); }
+  });
+  root.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.preventDefault(); closeSearch(); return; }
+    if (e.key === "Tab") {
+      const f = focusables(root.querySelector(".srch-panel")); if (!f.length) return;
+      if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+    }
+  });
+  root.addEventListener("click", async e => {
+    if (e.target.closest("[data-sclose]")) { e.preventDefault(); closeSearch(); return; }
+    const sp = e.target.closest("[data-sector-go]");
+    if (sp) { e.preventDefault(); await closeSearch(false); openSector(sp.dataset.sectorGo); return; }
+    const li = e.target.closest("[role=option]"); if (li) searchPick(+li.dataset.i);
+  });
+  $("#searchbtn").onclick = () => SEARCH_OPEN ? closeSearch() : openSearch();
+  document.addEventListener("keydown", e => {
+    if (e.key === "/" && UNLOCKED && !SEARCH_OPEN && !/^(INPUT|TEXTAREA)$/.test((document.activeElement || {}).tagName || "") && !document.querySelector(".sheet-bg")) { e.preventDefault(); openSearch(); }
+  });
+})();
 
 /* ---------- Deep-dives: list + reader ---------- */
 function ddRow(d) {
@@ -471,7 +884,7 @@ function reader(id) {
   const thesis = d.verdict_line ? md(String(d.verdict_line).replace(/^\s*verdict:\s*\w+\s*[.:;-]\s*/i, "")) : vd ? esc(vd[1]) : "The note is still being written.";
   const parts = d.sections.filter(s => s.blocks.length);
   const summary = `<div class="dsum ent">
-      <div class="dsum-top"><h1>${esc(d.ticker)}</h1>${verdictTag(d.verdict)}</div>
+      <div class="dsum-top"><h1>${esc(d.ticker)}</h1>${verdictTag(d.verdict, false, true)}</div>
       <p class="note-co">${esc(plain(d.company || ""))}</p>
       <p class="note-meta">${esc(dateLong(d.date))}${d.status ? " · " + esc(d.status[0].toUpperCase() + d.status.slice(1)) : ""}</p>
       <div class="thesis"><span class="lbl">Thesis</span>${expand(thesis, "", {lines: 3, more: "Read more"})}</div>
@@ -480,15 +893,21 @@ function reader(id) {
         <div class="dcase"><h2>Bear case</h2>${d.bear ? expand(md(d.bear), "", {lines: 3, more: "Read more"}) : `<p>Not written yet.</p>`}</div>
       </div></div>`;
   const partsHTML = parts.length ? `<div class="parts-bar"><button class="openall" type="button" aria-expanded="false">Open all</button></div>
-    <div class="parts">${parts.map((s, i) => `<div class="part"><button class="part-h" type="button" aria-expanded="false" aria-controls="part-${i}">
+    <div class="partcue" aria-hidden="true"><span hidden></span></div>
+    <div class="parts">${parts.map((s, i) => `<div class="part" data-n="${i + 1}" data-t="${esc(plain(s.title))}"><button class="part-h" type="button" aria-expanded="false" aria-controls="part-${i}">
       <span class="num">${s.n != null ? s.n : i + 1}</span><span class="part-t">${esc(plain(s.title))}</span>${CHEV}</button>
-      <div class="part-b nsec" id="part-${i}" role="region" aria-label="${esc(plain(s.title))}" hidden>${secHTML(s)}</div></div>`).join("")}</div>`
+      <div class="part-b nsec" id="part-${i}" role="region" aria-label="${esc(plain(s.title))}" hidden>${secHTML(s)}
+        <p class="part-end"><button type="button" class="tosum" data-jump="s-dd-summary">Back to summary</button><span class="num">Part ${i + 1} of ${parts.length}</span></p></div></div>`).join("")}</div>`
     : `<p class="quiet">No further notes.</p>`;
+  const cited = (d.cited || []).filter(c => !srcs.some(x => plain(x.label || "").toLowerCase() === c.toLowerCase()));
+  const srcBody = `${srcs.length ? `<ul class="srclist">${srcs.map(x => srcCard(x.u, x.url, x.label)).join("")}</ul>` : ""}
+    ${cited.length ? `<h3 class="cited-h">Also named in the note</h3><ul class="cited">${cited.map(c => `<li>${esc(plain(c))}</li>`).join("")}</ul>` : ""}`;
   return `${back}
   <article class="note">
     ${blk("dd", "Summary", "", summary, {bare: true})}<div class="jb-slot"></div>
     ${blk("dd", "Full note", `${parts.length} part${parts.length === 1 ? "" : "s"}, closed. Open only what you need.`, partsHTML, {id: "full"})}
-    ${srcs.length ? blk("dd", "Sources", "Filings and articles the note relies on. Each opens in a new tab.", `<ul class="srclist">${srcs.map(x => srcCard(x.u, x.url, x.label)).join("")}</ul>`, {count: srcs.length}) : ""}
+    ${srcs.length || cited.length ? blk("dd", "Sources", `Every filing, release and article the note cites.${srcs.length ? " Links open in a new tab." : ""}`, srcBody, {count: srcs.length + cited.length}) : ""}
+    ${blk("dd", "Related on the desk", `Where ${esc(d.ticker)} shows up elsewhere in the app.`, relatedHTML(d.ticker, {inReader: true}), {id: "related", chip: "Related"})}
   </article>${notAdvice}`;
 }
 function bindReader() {
@@ -501,8 +920,20 @@ function bindReader() {
   };
   const sync = () => { if (!all) return; const n = heads.filter(h => h.getAttribute("aria-expanded") === "true").length;
     all.setAttribute("aria-expanded", n === heads.length); all.textContent = n === heads.length ? "Close all" : "Open all"; };
-  heads.forEach(h => h.onclick = () => { setPart(h, h.getAttribute("aria-expanded") !== "true"); sync(); });
-  if (all) all.onclick = () => { const open = all.getAttribute("aria-expanded") !== "true"; heads.forEach(h => setPart(h, open)); sync(); };
+  heads.forEach(h => h.onclick = () => { setPart(h, h.getAttribute("aria-expanded") !== "true"); sync(); partCue(); });
+  if (all) all.onclick = () => { const open = all.getAttribute("aria-expanded") !== "true"; heads.forEach(h => setPart(h, open)); sync(); partCue(); };
+}
+/* "Part 6 of 12" pinned under the chips while reading an open part (opacity only) */
+function partCue() {
+  const cue = $(".partcue span"); if (!cue) return;
+  const parts = $$(".part"), line = $(".top").getBoundingClientRect().bottom + (ORIENT.bar ? ORIENT.bar.offsetHeight : 0) + 48;
+  let cur = null;
+  for (const p of parts) if (p.getBoundingClientRect().top <= line) cur = p;
+  const open = cur && cur.querySelector(".part-h").getAttribute("aria-expanded") === "true" && cur.getBoundingClientRect().bottom > line + 40;
+  if (!open) { cue.hidden = true; return; }
+  const txt = `Part ${cur.dataset.n} of ${parts.length} · ${cur.dataset.t}`;
+  if (cue.textContent !== txt) cue.textContent = txt;
+  cue.hidden = false;
 }
 
 /* ---------- Scorecard: each flagged pick vs SPY since its flag date ---------- */
@@ -541,6 +972,11 @@ function bindScore() {
   if (moving()) track(G.fromTo(svg.querySelectorAll(".bar"), {autoAlpha: 0, scale: .97, transformOrigin: "50% 50%"},
     {autoAlpha: 1, scale: 1, duration: .35, stagger: .04, delay: .1, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
 }
+function firstPricesLine(rows) {
+  const nc = nextClose(), names = rows.map(r => r.ticker).slice(0, 4);
+  const when = nc.label === "today" ? "First prices land today after the close." : `First prices land ${longDay(nc.d)} after the close.`;
+  return `${esc(when)} Then you'll see whether ${esc(tlist(names))}${rows.length > 4 ? " and the rest" : ""} ${names.length === 1 ? "is" : "are"} ahead of SPY.`;
+}
 function scorecard() {
   const rows = INV().scorecard || [];
   const head = `<h1 class="page-title ent">Scorecard</h1><p class="page-sub ent">Every flagged name against SPY since the day it was flagged. Wins and losses alike.</p><div class="jb-slot"></div>`;
@@ -553,26 +989,26 @@ function scorecard() {
       <li><span class="k">Names scored</span><span class="v num">${rows.length}</span></li>
       <li><span class="k">Ahead of SPY</span><span class="v"><span class="num">${ex.length ? `${ahead} of ${ex.length}` : "—"}</span></span></li>
       <li><span class="k">Average vs SPY</span><span class="v num">${avg != null ? xs(avg) : "—"}</span></li>
-    </ul>${ex.length ? "" : `<p class="quiet ent">Waiting for the first prices after the flag date.</p>`}`
+    </ul>${ex.length ? "" : `<p class="hook ent">${firstPricesLine(rows)}</p>`}`
     : `<div class="empty ent"><b>No names scored yet.</b>A name lands here the day a note flags it, priced against SPY from that day. The honest baseline is SPY and doing nothing.</div>`;
   const legend = `<ul class="tlegend ent" aria-label="Colour key"><li class="tc-strong">${METER(3)}<b>Ahead</b><span class="num">by 1 pt or more</span></li>
     <li class="tc-mixed">${METER(2)}<b>Even</b><span class="num">within 1 pt</span></li><li class="tc-weak">${METER(1)}<b>Behind</b><span class="num">by 1 pt or more</span></li></ul>`;
-  const chart = ex.length ? legend + scoreChart(rows) : `<p class="quiet ent">Bars appear once prices arrive.</p>`;
+  const chart = ex.length ? legend + scoreChart(rows) : "";
   const table = rows.length ? `<div class="stable-wrap ent"><table class="stable">
       <caption class="sr">Each name vs SPY since its flag date</caption>
       <thead><tr><th scope="col">Ticker</th><th scope="col" class="r">Return</th><th scope="col" class="r">SPY</th><th scope="col" class="r">vs SPY</th></tr></thead>
       <tbody>${rows.map(r => {
         const link = r.dd && dds.has(r.dd);
-        return `<tr${link ? ` class="go" data-dd="${esc(r.dd)}"` : ""}>
+        return `<tr id="sc-${esc(r.ticker)}"${link ? ` class="go" data-dd="${esc(r.dd)}"` : ""}>
           <th scope="row">${link ? `<a href="#dd/${encodeURIComponent(r.dd)}">${esc(r.ticker)}</a>` : esc(r.ticker)}<small>${esc(dateShort(r.flagged))}${r.verdict ? " · " + VERDICT[r.verdict][0] : ""}</small></th>
-          <td class="r num"><span class="${pctCls(r.ret)}">${pct(r.ret)}</span><small>${price(r.flag_price)} → ${price(r.current_price)}</small></td>
+          <td class="r num"><span class="${pctCls(r.ret)}">${pct(r.ret)}</span><small>${r.current_price != null ? `${price(r.flag_price)} → ${price(r.current_price)}` : `from ${price(r.flag_price)}`}</small></td>
           <td class="r num"><span class="${pctCls(r.spy_ret)}">${pct(r.spy_ret)}</span></td>
           <td class="r num"><b>${xs(r.excess)}</b></td></tr>`;
       }).join("")}</tbody></table></div>
     <p class="quiet ent">${asOf ? `Prices as of ${esc(dateLong(asOf))}. ` : ""}Returns are price only, from the flag-day close.</p>` : `<p class="quiet ent">Nothing to list yet.</p>`;
   return `${head}
     ${blk("scorecard", "So far", "How the flagged names compare with SPY, in one glance.", summary, {id: "summary"})}
-    ${blk("scorecard", "Against SPY", "Each bar is a name's return minus SPY's, since its flag date.", chart, {id: "chart"})}
+    ${chart ? blk("scorecard", "Against SPY", "Each bar is a name's return minus SPY's, since its flag date.", chart, {id: "chart"}) : ""}
     ${blk("scorecard", "Every name", "Prices, returns and the gap to SPY, row by row.", table, {id: "table", count: rows.length || null})}${notAdvice}`;
 }
 
@@ -624,11 +1060,10 @@ window.addEventListener("resize", () => { if (CUR_TAB === "watchlist") placeThum
 
 /* ---------- ticker chips: link to the newest deep-dive, else the scorecard, else just a label ---------- */
 const ddFor = t => (INV().deepdives || []).find(d => d.ticker === t) || null;   // list is newest first
-function tickerChip(t) {
-  const d = ddFor(t), onCard = !d && (INV().scorecard || []).some(r => r.ticker === t);
+function tickerChip(t) {                                       // the note if there is one, else a sheet of every mention
+  const d = ddFor(t);
   if (d) return `<a class="chip" href="#dd/${encodeURIComponent(d.id)}" aria-label="${esc(t)}: open the deep-dive">${esc(t)}</a>`;
-  if (onCard) return `<a class="chip" href="#scorecard" aria-label="${esc(t)}: open the scorecard">${esc(t)}</a>`;
-  return `<span class="chip plain">${esc(t)}</span>`;
+  return `<button type="button" class="chip tkb" data-tk-sheet="${esc(t)}" aria-label="${esc(t)}: where it shows up on the desk">${esc(t)}</button>`;
 }
 const NEWS = () => (DATA && DATA.news) || {days: []};
 const PAPER = () => (DATA && DATA.paper) || {positions: [], equity: [], orders: []};
@@ -668,14 +1103,14 @@ document.addEventListener("load", e => {                      // tracking pixels
   const t = e.target;
   if (t instanceof HTMLImageElement && t.closest(".thumb") && t.naturalWidth && t.naturalWidth < (t.closest(".fav") ? 8 : 48)) thumbFail(t);
 }, true);
-function newsItem(it, label) {
+function newsItem(it, label, id) {
   const url = newsUrl(it.url), m = url ? mediaOf(it.url, url) : {}, src = it.source ? plain(it.source) : m.site || (url ? hostOf(url) : "");
   const vid = m.kind === "video" && httpsOnly(m.img), mono = monoOf(src, url);
   const head = url ? `<a class="nh stretch" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(plain(it.headline))}<span class="sr"> (opens in a new tab${vid ? ", video" : ""})</span></a>`
     : `<span class="nh">${esc(plain(it.headline))}</span>`;
   const meta = [src ? `<span class="news-src">${esc(src)}</span>` : "", label ? `<span>${esc(plain(label))}</span>` : ""].filter(Boolean).join('<span aria-hidden="true"> · </span>');
   // card hierarchy: bold headline, a two-line summary with "More", then one metadata row (source, time, tickers)
-  return `<article class="news ent${url ? " card" : ""}${vid ? " video" : ""}">
+  return `<article class="news ent${url ? " card" : ""}${vid ? " video" : ""}"${id ? ` id="${esc(id)}"` : ""}>
     ${vid ? thumbHTML(m, mono, "t-wide") : ""}
     <div class="nc-row"><div class="nc-body"><h3>${head}</h3>${it.why ? expand(md(it.why), "", {cls: "news-why"}) : ""}</div>${url && !vid ? thumbHTML(m, mono, "t-sq") : ""}</div>
     ${meta || (it.tickers || []).length ? `<div class="news-meta">${meta ? `<p class="nc-meta">${meta}</p>` : ""}${(it.tickers || []).length ? `<span class="chips">${it.tickers.map(tickerChip).join("")}</span>` : ""}</div>` : ""}
@@ -694,7 +1129,7 @@ function news() {
     const name = briefName(s.label), day = dayLabel(d.date, {weekday: "long"}), n = s.items.length;
     const title = di === 0 ? name : `${day}, ${name[0].toLowerCase() + name.slice(1)}`;
     const sub = `${esc(day)}${s.label ? `, ${esc(plain(s.label))}` : ""}. ${n} stor${n === 1 ? "y" : "ies"}, each with why it matters.`;
-    return blk("news", title, sub, `<div class="newslist">${s.items.map(it => newsItem(it, s.label)).join("")}</div>`,
+    return blk("news", title, sub, `<div class="newslist">${s.items.map((it, ii) => newsItem(it, s.label, newsId(di, si, ii))).join("")}</div>`,
       {id: `${d.date}-${si}`, chip: di === 0 ? name.replace(" briefing", "") : `${day.slice(0, 3)} ${name.split(" ")[0].toLowerCase()}`, count: n});
   }).join("")).join("") + notAdvice;
 }
@@ -715,32 +1150,36 @@ function insLinks(links) {
       : `<span class="src-txt">${esc(plain(l.label))}</span>`;
   }).join("");
 }
-function insItem(it) {
+function insItem(it, id) {
   const tk = it.tickers || [], links = insLinks(it.links);
   const note = it.lag_note ? plain(it.lag_note).replace(/^\((.*)\)$/, "$1") : it.lag_inherited ? "for this quarter's filings" : "";
+  const filed = it.filed ? `<p class="ins-filed num">Filed ${esc(dateShortD(it.filed))}, ${agoDay(it.filed)}</p>` : "";
   const lag = it.lag ? `<p class="ins-lag"><span class="lbl">Filing lag</span><span class="lv">${esc(plain(it.lag))}</span>${note ? ` <span class="ln">${esc(note)}</span>` : ""}</p>` : "";
-  return `<article class="ins ent">
+  return `<article class="ins ent"${id ? ` id="${esc(id)}"` : ""}>
     <div class="ins-top">${it.who ? `<h3>${esc(plain(it.who))}</h3>` : "<span></span>"}${it.unverified ? `<span class="unv">Unverified</span>` : ""}</div>
-    ${it.text ? expand(md(it.text), "", {lines: 3, cls: "ins-text"}) : ""}${lag}
+    ${it.text ? expand(md(it.text), "", {lines: 3, cls: "ins-text"}) : ""}${filed}${lag}
     <div class="ins-meta"><span class="ins-src">${links || `<span class="src-txt">No source link</span>`}</span>${tk.length ? `<span class="chips">${tk.map(tickerChip).join("")}</span>` : ""}</div>
   </article>`;
 }
-function insNote(n) {
+function insNote(n, id) {
   const tk = n.tickers || [];
-  return `<div class="ins-note ent">${n.unverified ? `<span class="unv">Unverified</span>` : ""}${expand(md(n.text), "", {lines: 2})}${tk.length ? `<span class="chips">${tk.map(tickerChip).join("")}</span>` : ""}</div>`;
+  return `<div class="ins-note ent"${id ? ` id="${esc(id)}"` : ""}>${n.unverified ? `<span class="unv">Unverified</span>` : ""}${expand(md(n.text), "", {lines: 2})}${tk.length ? `<span class="chips">${tk.map(tickerChip).join("")}</span>` : ""}</div>`;
 }
 // plain section names for the three filing types; the builder's own label is kept as a fallback
-const INS_SEC = {congress: ["Congress", "Trades members of Congress reported."], form4: ["Company insiders", "Form 4 filings: executives and directors adding shares in the open market."],
-  "13f": ["Funds", "Quarterly 13F filings from large funds."]};
+const INS_SEC = {congress: ["Congress", "Trades members of Congress reported."], form4: ["Company insiders", "Executives and directors adding shares in the open market."],
+  "13f": ["Funds", "Quarterly position reports from large funds."]};
+const INS_TERM = {form4: "Form 4", "13f": "13F"};
 function insider() {
   const days = INSIDER().days || [], d0 = days[0];
-  const head = `<h1 class="page-title ent">Insider</h1><p class="page-sub ent">${d0 && d0.intro && plain(d0.intro).length <= 160 ? md(d0.intro) : "Public filings from members of Congress, company insiders and large funds. Leads, not signals."}</p><div class="jb-slot"></div>`;
+  const head = `<h1 class="page-title ent">Insider</h1><p class="page-sub ent">Public filings from members of Congress, company insiders and large funds, each with the day it was filed. Leads to read, not signals.</p><div class="jb-slot"></div>`;
   if (!days.length) return `${head}${blk("insider", "Filings", "House trade reports, Form 4 filings and 13F highlights.", `<div class="empty ent"><b>No insider briefing yet.</b>Filings land here when a dated note is written.</div>`)}${notAdvice}`;
   const secBody = s => `${s.intro ? `<div class="ins-intro ent">${expand(md(s.intro), "", {lines: 2})}</div>` : ""}
-      <div class="inslist">${s.items.map(insItem).join("")}${(s.notes || []).map(insNote).join("")}</div>`;
+      <div class="inslist">${s.items.map((it, ii) => insItem(it, insId(s._di, s._si, ii))).join("")}${(s.notes || []).map((n, ii) => insNote(n, insId(s._di, s._si, ii, true))).join("")}</div>`;
   const sec = (s, di, i) => {
     const [name, line] = INS_SEC[s.key] || [plain(s.label), ""];
-    const sub = [s.scope ? esc(plain(s.scope)) : esc(line), di > 0 ? esc(dayLabel(days[di].date, {weekday: "long"})) : ""].filter(Boolean).join(". ");
+    s._di = di; s._si = i;
+    const tterm = INS_TERM[s.key] ? termTag(INS_TERM[s.key], esc(INS_TERM[s.key]) + " filings") + ". " : "";
+    const sub = tterm + [s.scope ? esc(plain(s.scope)) : esc(line), di > 0 ? esc(dayLabel(days[di].date, {weekday: "long"})) : ""].filter(Boolean).join(". ");
     return blk("insider", di === 0 ? name : `${name}, ${dayLabel(days[di].date)}`, sub, secBody(s), {id: `${di}-${i}`, count: s.items.length,
       chip: di === 0 ? name : `${name} ${dateShort(days[di].date)}`});
   };
@@ -807,6 +1246,13 @@ function bindPort() {
   hit.addEventListener("pointermove", show); hit.addEventListener("pointerdown", show);
   hit.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") hide(); });
 }
+function paperHook() {
+  const st = (INV().deepdives || []).find(d => d.verdict === "study"), nc = nextClose();
+  const first = st ? `${esc(st.ticker)} is the first study-rated note, so it is the first name eligible for a paper test.` : "The paper book starts with the first study-rated note.";
+  const when = nc.label === "today" ? "today, around 1:30 PM Pacific" : `${longDay(nc.d)}, around 1:30 PM Pacific`;
+  return `<div class="hookcard ent"><p class="hook-1"><b>Nothing in the paper book yet.</b> ${first}</p>
+    <p class="hook-2">Once it has a position, the book shows up here after the next weekday export. The earliest is ${esc(when)}. Then this screen adds the line against SPY, the positions and the paper log.</p></div>`;
+}
 function portfolio() {
   const P = PAPER(), pos = P.positions || [], ord = P.orders || [], pts = eqSeries();
   const head = `<h1 class="page-title ent">Portfolio ${PAPER_BADGE}</h1>
@@ -814,7 +1260,7 @@ function portfolio() {
   const empty = !pos.length && !ord.length && !pts;
   const last = pts ? pts[pts.length - 1] : null, upl = pos.reduce((a, p) => a + (p.pl || 0), 0), hasPl = pos.some(p => p.pl != null);
   const vsSpy = last && last.s != null ? last.b - last.s : null;
-  const ledger = empty ? `<div class="chart-empty ent">No paper positions yet. The book updates weekdays around 1:30 PM Pacific.</div>` : `<ul class="ledger ent">
+  const ledger = empty ? paperHook() : `<ul class="ledger ent">
     <li><span class="k">Book value</span><span class="v num">${last ? money(last.eq) : "—"}</span></li>
     <li><span class="k">Since ${pts ? esc(dateShort(pts[0].d)) : "start"}</span><span class="v num ${last ? pctCls(last.b) : ""}">${last ? pct(last.b) : "—"}</span></li>
     <li><span class="k">vs SPY, same days</span><span class="v num ${vsSpy != null ? pctCls(vsSpy) : ""}">${vsSpy != null ? pct(vsSpy).replace("%", " pts") : "—"}</span></li>
@@ -840,6 +1286,8 @@ function portfolio() {
         <span class="v num">${o.price != null ? price(o.price) : ""}<small class="o-st${o.status && o.status !== "filled" ? " muted" : ""}">${esc(st)}</small></span></li>`;
     }).join("")}</ul>` : `<p class="quiet ent">No paper orders yet.</p>`;
   const chart = eqChart(pts) + (pts && !P.equity_net ? `<p class="quiet ent">The export has no after-cost column, so this line is before the haircut.</p>` : "");
+  if (empty) return `${head}
+    ${blk("portfolio", "Overview", "When the paper book starts, and what you'll see here.", ledger)}${notAdvice}`;
   return `${head}
     ${blk("portfolio", "Overview", "Book value and how it compares with SPY.", ledger)}
     ${blk("portfolio", "Book vs SPY", "Percent change since the first daily export.", chart, {id: "chart", chip: "Chart"})}
@@ -858,7 +1306,11 @@ function entrance() {
 
 /* ---------- lab archive (reached from Settings, not a tab: batch screens, badges, shelf, arena) ---------- */
 const fmtN = n => (Number(n) || 0).toLocaleString("en-US");
-const runName = id => String(id || "").replace(/^BATCH_SCREEN_/, "Batch screen ").replace(/_/g, " ");
+// "BATCH_CYC_20261128_008" -> "Run 8, Nov 28": no batch ids on screen
+const runName = id => {
+  const m = String(id || "").match(/(\d{4})(\d{2})(\d{2})_0*(\d+)$/);
+  return m ? `Run ${m[4]}, ${dateShortD(`${m[1]}-${m[2]}-${m[3]}`)}` : "Lab run";
+};
 const RUN_STATE = {finished: "Finished", running: "Running", stale: "No update for a while", idle: "Idle", locked: "Locked, not run yet"};
 function xpBar(r) {
   const p = r.total ? Math.min(1, r.done / r.total) : 0;
@@ -892,7 +1344,7 @@ function arena(a) {
   const rows = a.trades.length ? `<div class="rows">${a.trades.map(t => `<div class="row k-${t.R > 0 ? "win" : "loss"}">${glyph(t.R > 0 ? "win" : "loss")}
     <div class="body"><div class="ttl">${esc(t.pair)} ${t.R > 0 ? "won" : "lost"}</div><div class="meta">${esc(dayKey(t.t))}, ${esc(timeOf(t.t))}</div></div>
     <div class="amt ${signCls(t.R)}">${fmtR(t.R)}</div></div>`).join("")}</div>` : "";
-  return `<article class="arena lab-sec"><div class="run-head"><div><b>${esc(plain(a.name))}</b><div class="code">${esc(a.bot)}</div></div>
+  return `<article class="arena lab-sec"><div class="run-head"><div><b>${esc(plain(a.name))}</b></div>
       <span class="state ${esc(a.status)}">${a.status === "running" ? "Running" : "Retired"}</span></div>
     <div class="recs"><div class="rec"><b>${a.n_trades}</b><span>Trades</span></div><div class="rec"><b>${a.wins}${MINUS}${a.n_trades - a.wins}</b><span>Won, lost</span></div>
       <div class="rec"><b>${fmtR(a.totalR)}</b><span class="term" data-t="r">Total R</span></div><div class="rec"><b>${a.open}</b><span>Open</span></div></div>
@@ -906,14 +1358,15 @@ function lab() {
   if (!L) return `${back}<h1 class="page-title">Lab</h1><div class="empty"><b>Nothing to show yet.</b>Lab numbers arrive with the next desk update.</div>`;
   const pg = L.progress || {}, recent = pg.recent || [];
   const freshTxt = pg.present ? (pg.stale ? "Live progress hasn't updated for a while" : pg.updated_at ? "Live progress updated " + ago(pg.updated_at) : "") : "";
-  const overview = `<div class="tally lab-sec"><span class="tally-n num" id="ntr" data-n="${L.n_trials || 0}">${fmtN(L.n_trials)}</span><span class="tally-k">Total attempts, counting every version tested</span></div>
+  const r0 = (L.runs || [])[0], b = k => (L.badges.find(x => x.key === k) || {}).n || 0;
+  const overview = `<p class="lab-status lab-sec"><b>${esc(r0 ? RUN_STATE[r0.status] || "Paused" : "Paused")}.</b> ${b("first") ? `${fmtN(b("first"))} ideas passed the first screen; ${b("live") ? `${fmtN(b("live"))} passed every test` : "none passed every test"}.` : "No idea has passed the first screen yet."}</p>
   <ul class="lbadges lab-sec" aria-label="Levels">${L.badges.map(b => `<li class="lb ${b.earned ? "on" : ""}"><b class="num">${fmtN(b.n)}</b><span>${esc(b.label)}</span><small>${esc(plain(b.note))}</small></li>`).join("")}</ul>`;
   const runs = L.runs.length ? L.runs.map(runCard).join("") : `<div class="empty"><b>No batch runs yet.</b></div>`;
   const shelf = L.shelf.length ? `<ul class="shelf lab-sec">${L.shelf.map(s => `<li><b>${esc(plain(s.label))}</b><span>${esc(runName(s.run))}${s.trades != null ? `, ${s.trades} trades` : ""}${s.avgR != null ? `, ${fmtR(s.avgR)} per trade` : ""}</span></li>`).join("")}</ul>`
     : `<div class="shelf-empty lab-sec"><b>No survivors yet.</b>An idea lands here only after it passes every test, including the luck check.</div>`;
-  return `${back}<h1 class="page-title">Lab</h1><p class="page-sub">Archive of the paused forex research lab. Every idea it tried, and what was left standing.</p><div class="jb-slot"></div>
+  return `${back}<h1 class="page-title">Lab archive</h1><p class="page-sub">The paused forex research lab, read-only. What it tested, and what was left standing.</p><div class="jb-slot"></div>
   ${blk("lab", "Overview", "Every version tested, and the levels the lab reached.", overview)}
-  ${blk("lab", "Batch runs", esc(freshTxt ? freshTxt + "." : "Large screens of many variants at once."), runs, {id: "runs", chip: "Runs"})}
+  ${blk("lab", "Runs", esc(freshTxt ? freshTxt + "." : "Large screens of many variants at once."), runs, {id: "runs", chip: "Runs"})}
   ${blk("lab", "Just tested", "The latest variants and whether they made it.", recent.length ? `<ul class="recent lab-sec">${recent.slice().reverse().map(x => `<li class="${x.verdict}"><span>${esc(plain(x.label))}</span><span>${x.verdict === "pass" ? "Passed" : "Out"}</span></li>`).join("")}</ul>` : `<p class="quiet">Nothing tested recently.</p>`, {id: "recent", chip: "Recent"})}
   ${blk("lab", "Survivor shelf", "Ideas that passed every test.", shelf, {id: "shelf", chip: "Shelf"})}
   ${blk("lab", "Arena", "The lab bot on the demo account, with tiny bets.", arena(L.arena))}`;
@@ -972,7 +1425,7 @@ function lockScreen() {
     <h1>Can't reach the desk</h1><p>No connection, and no saved copy on this device yet. Connect to the internet and try again.</p>
     <button class="btn" id="retry" type="button">Try again</button></div>`;
   return `<div class="lockwrap"><div class="lockico">${LOCK}</div>
-    <h1>Locked</h1><p>Enter your passcode.</p>
+    <h1>Desk Buddy</h1><p class="lock-what">A private research desk: public filings, news and notes, ranked daily.</p><p>Enter your passcode to open it.</p>
     <label class="sr" for="code">Passcode</label>
     <input id="code" class="field" type="text" inputmode="text" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Passcode" enterkeyhint="go">
     <p id="lockerr" class="err" role="alert"></p>
@@ -1045,6 +1498,7 @@ function spy(force) {
   if (ORIENT.pick) cur = ORIENT.pick;
   else if (atEnd) cur = secs[secs.length - 1];
   if (atEnd) ORIENT.hidden.forEach(showSec);                    // never leave the last section hidden
+  partCue();
   if (cur === ORIENT.cur && !force) return;
   ORIENT.cur = cur;
   setSub(cur.dataset.sec);
@@ -1081,12 +1535,17 @@ function reveal() {
   REVEAL_IO = new IntersectionObserver(ents => ents.forEach(en => { if (en.isIntersecting) showSec(en.target); }), {rootMargin: "0px 0px -6% 0px"});
   below.forEach(s => REVEAL_IO.observe(s));
 }
-function jumpTo(id, focus) {
+function jumpTo(id, focus, smooth = true) {
   const el = document.getElementById(id); if (!el) return;
   const sec = el.classList.contains("blk") ? el : el.closest(".blk");
   if (sec) showSec(sec);
   if (el.classList.contains("blk")) { ORIENT.pick = el; ORIENT.pickT = performance.now(); spy(true); }
-  el.scrollIntoView({behavior: moving() ? "smooth" : "auto", block: "start"});
+  // near the end of a page, add just enough room below so the target can still reach the top (Sources, last parts)
+  const view = $("#view"), margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
+  view.style.paddingBottom = "";
+  const want = el.getBoundingClientRect().top + scrollY - margin, max = document.documentElement.scrollHeight - innerHeight;
+  if (want > max + 1) view.style.paddingBottom = Math.ceil(want - max) + "px";
+  el.scrollIntoView({behavior: moving() && smooth ? "smooth" : "auto", block: "start"});
   const h = el.querySelector(".blk-h h2");
   if (focus && h) h.focus({preventScroll: true});
 }
@@ -1143,8 +1602,11 @@ function render(opts = {}) {
     if (rt.tab === "dd") bindReader();
     $$("tr.go").forEach(tr => tr.onclick = e => { if (!e.target.closest("a")) location.hash = "#dd/" + encodeURIComponent(tr.dataset.dd); });
     if (ENTRANCE && rt.tab !== "lab") { ENTRANCE = false; entrance(); }
+    view.style.paddingBottom = "";
+    orient(false);                                               // chip bar first, so the restored scroll lands on the same content
     if (opts.scroll != null) scrollTo(0, opts.scroll);
-    orient();
+    reveal(); spy(true);
+    if (PENDING) { const id = PENDING; PENDING = null; requestAnimationFrame(() => landOn(id, false)); }
   };
   if (!moving() || !view.childElementCount || !(opts.dir || opts.fade)) { paint(); return; }
   G.killTweensOf(view);
@@ -1161,7 +1623,7 @@ function render(opts = {}) {
 function titleFor(rt) {
   if (!UNLOCKED) return "Desk Buddy";
   if (rt.tab === "dd") { const d = (INV().deepdives || []).find(x => x.id === rt.id); return d ? d.ticker : "Deep-dive"; }
-  return rt.tab === "lab" ? "Lab" : TAB_LABEL[rt.tab] || "Desk Buddy";
+  return rt.tab === "lab" ? "Lab archive" : TAB_LABEL[rt.tab] || "Desk Buddy";
 }
 function setTitle(rt) {
   const el = $("#toptitle"), t = titleFor(rt);
@@ -1184,6 +1646,7 @@ const NAV_ICO = {
   watchlist: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M15.5 6.2a3 3 0 0 1 0 5.6M17.5 14.2A5 5 0 0 1 20.5 19"/>',
   lab: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/>',
   settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
 };
 const navIco = k => `<span class="nm-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICO[k]}</svg></span>`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -1192,7 +1655,7 @@ function preview(k) {                                          // {meta, line, t
   if (k === "today") {
     const d = (I.leads || [])[0], it = d && d.items[0], top = (SIGNALS().rows || [])[0];
     if (!d) return {line: top ? `Top of the ranking: ${top.ticker}` : "No leads yet.", meta: ""};
-    return {meta: `${plural(d.n_items || d.items.length, "lead")} · ${dayLabel(d.date)}`,
+    return {meta: `${d.n_items || d.items.length} flagged · ${dayLabel(d.date)}`,
       line: it ? `${plain(it.topic)}${it.what ? ": " + plain(it.what) : ""}` : "Nothing worth noting."};
   }
   if (k === "news") {
@@ -1225,7 +1688,7 @@ function preview(k) {                                          // {meta, line, t
   if (k === "scorecard") {
     const sc = I.scorecard || [], ex = sc.filter(r => r.excess != null);
     if (!sc.length) return {line: "No picks scored yet.", meta: ""};
-    return {meta: plural(sc.length, "pick"), line: ex.length ? `${ex.filter(r => r.excess > 0).length} of ${ex.length} ahead of SPY` : "Waiting for the first prices"};
+    return {meta: plural(sc.length, "pick"), line: ex.length ? `${ex.filter(r => r.excess > 0).length} of ${ex.length} ahead of SPY` : `First prices after ${closeWord(nextClose())}`};
   }
   if (k === "watchlist") {
     const W = I.watchlist || {};
@@ -1233,7 +1696,7 @@ function preview(k) {                                          // {meta, line, t
   }
   if (k === "lab") {
     const L = DATA && DATA.lab, r = L && (L.runs || [])[0];
-    return L ? {meta: L.n_trials ? `${fmtN(L.n_trials)} tried` : "", line: r ? `${runName(r.id)} · ${RUN_STATE[r.status] || r.status}` : "Paused forex lab, read-only."} : {line: "Paused forex lab, read-only.", meta: ""};
+    return L ? {meta: "Archive", line: r ? `${RUN_STATE[r.status] || "Paused"}${r.updated ? ` · last run ${dateShort(r.updated)}` : ""}` : "Paused forex lab, read-only."} : {line: "Paused forex lab, read-only.", meta: "Archive"};
   }
   return {line: "Lock this device", meta: ""};
 }
@@ -1245,7 +1708,7 @@ function navSubs(name) {                                     // the open screen'
     `<button type="button" class="nm-sub" data-sec-id="${esc(s.id)}"${s === ORIENT.cur ? ' aria-current="location"' : ""}>${esc(s.dataset.sec)}</button>`).join("")}</div>`;
 }
 function navRow(k, cur) {
-  const p = preview(k), name = k === "lab" ? "Lab" : k === "settings" ? "Settings" : TAB_LABEL[k];
+  const p = preview(k), name = k === "lab" ? "Lab archive" : k === "settings" ? "Settings" : TAB_LABEL[k];
   const inner = `${navIco(k)}<span class="nm-txt"><span class="nm-top"><span class="nm-name">${esc(name)}</span>${p.meta ? `<span class="nm-meta">${esc(p.meta)}</span>` : ""}</span>
     <span class="nm-prev">${esc(p.line)}</span></span>${p.thumb || ""}`;
   return k === "settings" ? `<button class="nm-row" type="button" data-k="settings">${inner}</button>`
@@ -1255,7 +1718,11 @@ let MENU_OPEN = false;
 const menuEl = () => $("#navmenu"), menuRows = () => $$("#nm-list .nm-row, #nm-list .nm-sub");
 function renderMenu() {
   const rt = route(), cur = rt.tab === "dd" ? "deepdives" : rt.tab;
-  $("#nm-list").innerHTML = `<div class="nm-inner">${NAV_MAIN.map(k => navRow(k, cur)).join("")}
+  const secs = DESK().sector_list || [];
+  $("#nm-list").innerHTML = `<div class="nm-inner"><button class="nm-search nm-row" type="button" data-k="search">${navIco("search")}<span class="nm-txt"><span class="nm-name">Search the desk</span><span class="nm-prev">Tickers, companies, sectors, news</span></span></button>
+    ${NAV_MAIN.map(k => navRow(k, cur)).join("")}
+    ${secs.length ? `<div class="nm-div" role="separator"></div><div class="nm-secs" role="group" aria-labelledby="nm-sec-h"><p class="nm-cap" id="nm-sec-h">Browse by sector</p>
+      <div class="nm-sec-in">${secs.map(x => `<button type="button" class="nm-sec nm-row" data-sector-go="${esc(x.name)}">${esc(x.name)}<span class="num">${x.n}</span></button>`).join("")}</div></div>` : ""}
     <div class="nm-div" role="separator"></div>${navRow("lab", cur)}${navRow("settings", cur)}</div>`;
   $("#nm-fresh").textContent = DATA ? (OFFLINE ? "Offline, updated " : "Updated ") + ago(DATA.generated_utc) : "";
 }
@@ -1318,6 +1785,8 @@ const rubber = (d, lim) => Math.sign(d) * (1 - 1 / (Math.abs(d) * .55 / lim + 1)
     const row = e.target.closest(".nm-row"); if (!row) return;
     if (panel._dragged) { e.preventDefault(); return; }
     if (row.dataset.k === "settings") { e.preventDefault(); closeMenu({focus: true}).then(() => settings()); return; }
+    if (row.dataset.k === "search") { e.preventDefault(); closeMenu({instant: true, focus: false}).then(() => openSearch()); return; }
+    if (row.dataset.sectorGo) { e.preventDefault(); const n = row.dataset.sectorGo; closeMenu({focus: false}).then(() => openSector(n)); return; }
     if (row.getAttribute("href") === curHash()) { e.preventDefault(); closeMenu(); }
     // other rows: the hash change closes the menu
   });
@@ -1449,6 +1918,7 @@ window.addEventListener("hashchange", e => {
   if (popped) NAV_STACK.pop(); else { NAV_STACK.push(h); if (NAV_STACK.length > 30) NAV_STACK.shift(); }
   const dir = TABS.includes(next.tab) && TABS.includes(prev) ? TABS.indexOf(next.tab) - TABS.indexOf(prev) : 0;
   $("#tip").hidden = true;
+  if (SEARCH_OPEN) closeSearch(false);
   const fromMenu = MENU_OPEN;
   if (fromMenu) closeMenu({focus: false});
   const restore = popped && SCROLLS[h] != null ? SCROLLS[h] : 0;
