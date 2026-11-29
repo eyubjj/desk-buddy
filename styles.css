@@ -906,3 +906,21 @@ body.locked #searchbtn{display:none}
 .tk-1 a,.tklink{position:relative}
 .tk-1 a::after,.tklink::after{content:"";position:absolute;inset:-10px -6px}
 .stable th a{min-width:var(--tap)}
+
+/* sticky back on every screen: menu, back, title, search share the bar; the label truncates instead of pushing the title */
+.topback{position:relative;z-index:1;max-width:min(42vw,180px);min-width:var(--tap);touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.topback .tb-l{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.topback:hover{background:color-mix(in oklch,var(--signal) 8%,transparent)}
+body.has-back:not(.reading) .menubtn{margin-right:-6px}
+body.has-back:not(.reading) .brand .mark{display:none}
+@media (max-width:480px){
+  body.has-back .fresh{display:none}
+  body.has-back:not(.reading) .topback{max-width:34vw;padding-right:8px}
+}
+/* a sheet is open: the bar dims with the page, Back stays lit above the dim and closes the sheet */
+body.sheet-open .top{z-index:31}
+body.sheet-open .top::after{content:"";position:absolute;inset:0;background:oklch(0.12 0.01 260 / 0.5);pointer-events:none}
+body.sheet-open .sheet{max-height:calc(100dvh - var(--safe-t) - var(--top-h) - 8px)}
+body.sheet-open .top::after{animation:tb-dim .22s ease-out}
+@keyframes tb-dim{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){ body.sheet-open .top::after{animation:none} }

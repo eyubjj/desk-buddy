@@ -178,7 +178,7 @@ async function tryUnlock(pass) {
   DATA = data; UNLOCKED = true; ENTRANCE = true;
   localStorage.removeItem("deskbuddy_data");
   setFresh();
-  if (!location.hash || route().tab === "lab") history.replaceState(null, "", "#today");
+  SECTOR = ""; navReset(!location.hash || route().tab === "lab" ? "#today" : curHash());
   render({fade: true});
 }
 
@@ -600,8 +600,15 @@ function sectorBar() {
     <button type="button" data-sector="" aria-pressed="${!SECTOR}">All</button>${L.map(x => `<button type="button" data-sector="${esc(x.name)}" aria-pressed="${SECTOR === x.name}">${esc(x.name)}<span class="num">${x.n}</span></button>`).join("")}</div></div>
     <div class="secnote" id="secnote" aria-live="polite" hidden></div>`;
 }
-function setSector(name, animate) {
-  SECTOR = name || "";
+function setSector(name, animate, nav = true) {      // nav: true = Back can undo it; "replace" = edit this entry; false = from history
+  name = name || "";
+  const c = navCur(), p = NAV_STACK[NAV_POS - 1];
+  if (nav && UNLOCKED && c && name !== SECTOR) {
+    if (name && !SECTOR) navPush({sector: name, sp: true});   // filter on: a new entry, so Back undoes it
+    else if (!name && nav !== "replace" && c.sp && p && p.h === c.h && !p.sector) { history.back(); return; } // filter off = step back, never a loop
+    else c.sector = name;                                       // switching sectors edits the same entry
+  }
+  SECTOR = name;
   $$(".secbar [data-sector]").forEach(b => b.setAttribute("aria-pressed", b.dataset.sector === SECTOR));
   applySector(animate);
   spy(true);
@@ -631,7 +638,10 @@ function applySector(animate) {
     track(G.fromTo([note, ...vis.slice(0, 10)].filter(x => x && !x.hidden), {autoAlpha: 0, y: 8}, {autoAlpha: 1, y: 0, duration: .22, stagger: .02, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
   }
 }
-function openSector(name) { SECTOR = name; go("#today", "s-today-picks"); if (CUR_TAB === "today") setSector(name, true); }
+function openSector(name) {
+  if (CUR_TAB === "today" && route().tab === "today") { if (name !== SECTOR) setSector(name, true); landOn("s-today-picks", true); return; }
+  PEND_SECTOR = name; go("#today", "s-today-picks");          // the new Today entry carries the filter; Back returns to where you were
+}
 
 /* ---------- where a ticker shows up on the desk (ticker sheet and the deep-dive footer share this) ---------- */
 const newsId = (di, si, ii) => `n-${di}-${si}-${ii}`, insId = (di, si, ii, note) => `i-${di}-${si}-${note ? "n" : ""}${ii}`;
@@ -667,13 +677,13 @@ function relatedHTML(t, o = {}) {
   if (!o.inReader || M.leads.length) parts.push(group("Flagged", M.leads.length ? M.leads.slice(0, 3).map(x => relRow(x.label, x.sub, x.hash, x.id)).join("") : relNone("Not flagged lately.")));
   return `<div class="related">${parts.join("")}</div>`;
 }
-function tickerSheet(t) {
+function tickerSheet(t, fromHistory) {
   const D = DESK(), M = mentions(t), name = (M.dd && plain(M.dd.company)) || (D.names || {})[t] || "", secs = (D.sectors || {})[t] || [];
   const bg = sheet(`<div class="tks-head"><h2 id="sh-t">${esc(t)}</h2>${M.dd && M.dd.verdict ? verdictTag(M.dd.verdict, false, true) : ""}</div>
     ${name ? `<p class="desc">${esc(name)}</p>` : `<p class="desc">Where ${esc(t)} shows up on the desk.</p>`}
     ${secs.length ? `<div class="tks-secs" role="group" aria-label="Sectors">${secs.map(x => `<button type="button" class="secpill" data-sector-go="${esc(x)}">${esc(x)}</button>`).join("")}</div>` : ""}
     ${relatedHTML(t)}
-    <button class="btn outline" id="close" type="button">Close</button>`);
+    <button class="btn outline" id="close" type="button">Close</button>`, fromHistory ? null : {k: "tk", t});
   bg.querySelector("#close").onclick = () => bg.close();
   bg.addEventListener("click", async e => {
     const g = e.target.closest("[data-go]"), sp = e.target.closest("[data-sector-go]");
@@ -699,7 +709,7 @@ function go(hash, target) {
 }
 function landOn(id, smooth) {
   const el = document.getElementById(id); if (!el) return;
-  if (el.classList.contains("fx-out")) setSector("", false);
+  if (el.classList.contains("fx-out")) setSector("", false, "replace");
   if (el.matches("#siglist .sig[hidden]")) showAllRanking(true, false);
   const det = el.closest("details"); if (det) det.open = true;
   jumpTo(id, false, smooth);
@@ -1558,34 +1568,95 @@ function route(h) {
   if (r === "lab") return {tab: "lab", nav: null};
   return TABS.includes(r) ? {tab: r, nav: r} : {tab: "today", nav: "today"};
 }
-/* ---------- reader back control: pinned in the top bar on every detail / reader view ---------- */
-const READERS = {dd: {href: "#deepdives", label: "Deep-dives"}, lab: {href: "#today", label: "Today"}};
+/* ---------- Back: one in-app history over sections, readers, sector views and sheets ----------
+   NAV_STACK[i] = {h, sector, sheet, y}; each browser history entry carries {db, i} in history.state, so the on-screen
+   Back, history.back() and the iOS edge-swipe all walk the same list. Hash moves go through hashchange; sector filters
+   and sheets push same-hash entries that come back through popstate. Scroll is saved per entry, not per hash. */
+const READERS = {dd: 1, lab: 1};                                // reader layout: the back control replaces the menu button
 const TAB_LABEL = {today: "Today", news: "News", insider: "Insider", portfolio: "Portfolio", deepdives: "Deep-dives", scorecard: "Scorecard", watchlist: "Watchlist"};
-let NAV_STACK = [], SCROLLS = {};
+const NAV_SID = Math.random().toString(36).slice(2, 10);
+let NAV_STACK = [], NAV_POS = 0, PEND_SECTOR = null, SHEET = null;
 const curHash = () => location.hash || "#today";
-const prevTabHash = () => {                                    // the list we came from, if it is a tab
-  const p = NAV_STACK.length > 1 ? NAV_STACK[NAV_STACK.length - 2] : null;
-  return p && TABS.includes(route(p).nav) ? p : null;
-};
-function setBack(rt) {
-  const r = READERS[rt.tab], b = $("#topback"), on = !!(r && UNLOCKED);
-  document.body.classList.toggle("reading", on);
+const navState = i => ({db: NAV_SID, i});
+const navKnown = s => !!(s && s.db === NAV_SID && NAV_STACK[s.i]);
+const navCur = () => NAV_STACK[NAV_POS];
+function navReset(h) {                                          // first entry of this session (boot, unlock)
+  NAV_STACK = [{h: h || curHash(), sector: "", sheet: null, y: 0}]; NAV_POS = 0;
+  history.replaceState(navState(0), "", NAV_STACK[0].h);
+}
+function navPush(extra) {                                       // a same-hash entry: sector filter or sheet
+  const c = navCur(); if (c) c.y = scrollY;
+  NAV_STACK = NAV_STACK.slice(0, NAV_POS + 1);
+  NAV_STACK.push({h: curHash(), sector: SECTOR, sheet: null, y: scrollY, ...extra});
+  if (NAV_STACK.length > 40) NAV_STACK.shift();
+  NAV_POS = NAV_STACK.length - 1;
+  history.pushState(navState(NAV_POS), "", curHash());
+  setBack();
+}
+function navLabel(e) {
+  const rt = route(e.h);
+  if (rt.tab === "today" && e.sector) return e.sector;
+  if (rt.tab === "lab") return "Lab";
+  return titleFor(rt);
+}
+function backTarget() {                                         // where Back goes, or null on the bare home screen
+  if (!UNLOCKED || !DATA) return null;
+  if (NAV_POS > 0) return NAV_STACK[NAV_POS - 1];
+  const c = navCur() || {};
+  if (route().tab === "today" && !SECTOR && !c.sheet && !SHEET) return null;
+  return {h: "#today", sector: "", sheet: null, y: 0};          // landed here directly: Today is home
+}
+function setBack() {
+  const b = $("#topback"), rt = route();
+  document.body.classList.toggle("reading", !!(READERS[rt.tab] && UNLOCKED));
   if (!b) return;
-  b.hidden = !on;
-  if (!on) return;
-  const p = prevTabHash(), lbl = p ? TAB_LABEL[route(p).nav] : r.label;
-  b.setAttribute("href", p || r.href);
-  b.querySelector(".tb-l").textContent = lbl;
+  const t = backTarget(), was = !b.hidden && !b._leaving, lbl = t ? navLabel(t) : "", l = b.querySelector(".tb-l");
+  document.body.classList.toggle("has-back", !!t);
+  if (G) G.killTweensOf(b);
+  b._leaving = false;
+  if (!t) {
+    if (!was || !moving()) { b.hidden = true; if (G) G.set(b, {clearProps: "opacity,visibility,transform"}); return; }
+    b._leaving = true;
+    G.to(b, {autoAlpha: 0, duration: .14, ease: "power1.in", onComplete: () => { b.hidden = true; b._leaving = false; G.set(b, {clearProps: "opacity,visibility,transform"}); }});
+    return;
+  }
+  const changed = l.textContent !== lbl;
+  b.hidden = false;
+  b.setAttribute("href", t.h);
+  l.textContent = lbl;
   b.setAttribute("aria-label", "Back to " + lbl);
+  if (!moving()) { if (G) G.set(b, {clearProps: "opacity,visibility,transform"}); return; }
+  if (!was) G.fromTo(b, {autoAlpha: 0, y: 4}, {autoAlpha: 1, y: 0, duration: .22, ease: "power2.out", clearProps: "opacity,visibility,transform"});
+  else if (changed) G.fromTo(l, {autoAlpha: 0, y: 3}, {autoAlpha: 1, y: 0, duration: .2, ease: "power2.out", clearProps: "opacity,visibility,transform"});
+  else G.set(b, {clearProps: "opacity,visibility,transform"});
 }
 function goBack(e) {
   if (e) e.preventDefault();
-  if (prevTabHash()) history.back();                           // same path as edge-swipe and the browser back button
-  else location.hash = $("#topback").getAttribute("href") || "#today";
+  if (NAV_POS > 0) { history.back(); return; }                 // same path as edge-swipe and the browser back button
+  if (!backTarget()) return;
+  if (SHEET) SHEET._closeNow();
+  const was = route().tab;
+  SECTOR = ""; navReset("#today");                             // no history in this session: replace, so Back never loops
+  if (was === "today") { setSector("", true, false); scrollTo(0, 0); setBack(); return; }
+  render({fade: true, scroll: 0});
+  if (!moving()) scrollTo(0, 0);
 }
+/* apply the entry we just walked to (back or forward); hash already matches */
+function navApply(prevTab, restoreY) {
+  const to = navCur();
+  if (SEARCH_OPEN) closeSearch(false);
+  if (MENU_OPEN) closeMenu({instant: true, focus: false});
+  if (SHEET && !to.sheet) SHEET._closeNow();
+  if (CUR_TAB === "today" && route().tab === "today" && prevTab === "today") {
+    if (to.sector !== SECTOR) { setSector(to.sector, true, false); if (restoreY != null) scrollTo(0, restoreY); }
+  } else SECTOR = to.sector || "";
+  if (to.sheet && !SHEET) openSheetFor(to.sheet);
+  setBack();
+}
+function openSheetFor(s) { if (!UNLOCKED || !s) return; if (s.k === "tk") tickerSheet(s.t, true); else if (s.k === "settings") settings(true); }
 function render(opts = {}) {
   const view = $("#view"), rt = route();
-  setBack(rt);
+  setBack();
   document.body.classList.toggle("locked", !UNLOCKED);
   setTitle(rt);
   if (!UNLOCKED && MENU_OPEN) closeMenu({instant: true, focus: false});
@@ -1650,6 +1721,12 @@ const NAV_ICO = {
 };
 const navIco = k => `<span class="nm-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICO[k]}</svg></span>`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+// the lab's run times are full ISO timestamps, not desk-day keys: format either, or nothing when it will not parse
+function labRunDate(v) {
+  if (!v) return "";
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(v) ? dayNoon(v) : new Date(v);
+  return isNaN(d) ? "" : d.toLocaleDateString("en-US", {timeZone: DESK_TZ, month: "short", day: "numeric"});
+}
 function preview(k) {                                          // {meta, line, thumb}; calm copy when empty
   const I = INV();
   if (k === "today") {
@@ -1696,7 +1773,7 @@ function preview(k) {                                          // {meta, line, t
   }
   if (k === "lab") {
     const L = DATA && DATA.lab, r = L && (L.runs || [])[0];
-    return L ? {meta: "Archive", line: r ? `${RUN_STATE[r.status] || "Paused"}${r.updated ? ` · last run ${dateShort(r.updated)}` : ""}` : "Paused forex lab, read-only."} : {line: "Paused forex lab, read-only.", meta: "Archive"};
+    return L ? {meta: "Archive", line: r ? `${RUN_STATE[r.status] || "Paused"}${labRunDate(r.updated) ? ` · last run ${labRunDate(r.updated)}` : ""}` : "Paused forex lab, read-only."} : {line: "Paused forex lab, read-only.", meta: "Archive"};
   }
   return {line: "Lock this device", meta: ""};
 }
@@ -1859,22 +1936,47 @@ const rubber = (d, lim) => Math.sign(d) * (1 - 1 / (Math.abs(d) * .55 / lim + 1)
 
 /* ---------- sheets (dialog: focus trapped, page behind is inert, Escape closes) ---------- */
 const focusables = root => Array.from(root.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'));
-function setInert(on) { [".top", "#view"].forEach(s => { const el = $(s); if (el) el.inert = on; }); }
-function sheet(html) {
+function setInert(on, keepBack) {                              // keepBack: a sheet is open, the top-bar Back stays live
+  const v = $("#view"), top = $(".top");
+  if (v) v.inert = on;
+  if (!top) return;
+  top.inert = on && !keepBack;
+  [...top.children].forEach(el => { if (el.id !== "topback") el.inert = on && !!keepBack; });
+  document.body.classList.toggle("sheet-open", on && !!keepBack);
+}
+function sheet(html, nav) {                                     // nav: history entry to push, so Back and swipe-back close it
+  if (SHEET) SHEET._closeNow(true);
   const bg = document.createElement("div"); bg.className = "sheet-bg";
   bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sh-t"><div class="grab" aria-hidden="true"></div>${html}</div>`;
   const panel = bg.querySelector(".sheet");
   const prev = document.activeElement;
-  bg.close = () => new Promise(res => {
-    if (bg._closing) return res();
+  bg._closeNow = instant => {
+    if (bg._closing) return bg._done;
     bg._closing = true;
+    if (SHEET === bg) SHEET = null;
     document.removeEventListener("keydown", onKey);
     setInert(false);
-    const done = () => { bg.remove(); if (prev && prev.focus) prev.focus(); res(); };
-    if (!moving()) return done();
-    G.to(panel, {yPercent: 100, duration: .24, ease: "power2.in"});
-    G.to(bg, {autoAlpha: 0, duration: .24, onComplete: done});
-  });
+    bg._done = new Promise(res => {
+      const done = () => { bg.remove(); if (prev && prev.focus && prev.isConnected) prev.focus({preventScroll: true}); res(); };
+      if (instant || !moving()) return done();
+      G.to(panel, {yPercent: 100, duration: .24, ease: "power2.in"});
+      G.to(bg, {autoAlpha: 0, duration: .24, onComplete: done});
+    });
+    setBack();
+    return bg._done;
+  };
+  bg.close = () => {                                            // Close, Escape, backdrop: step back through history when the sheet owns an entry
+    if (bg._closing) return bg._done;
+    const c = navCur();
+    if (SHEET === bg && c && c.sheet && NAV_POS > 0) {
+      return new Promise(res => {
+        bg._wait = res;
+        history.back();                                         // popstate closes it, same as the browser and edge-swipe
+        setTimeout(() => { if (!bg._closing) bg._closeNow(); res(); }, 800);
+      }).then(() => bg._done);
+    }
+    return bg._closeNow();
+  };
   const onKey = e => {
     if (e.key === "Escape") { e.preventDefault(); bg.close(); return; }
     if (e.key !== "Tab") return;                     // keep focus inside the sheet
@@ -1884,14 +1986,16 @@ function sheet(html) {
     else if (!e.shiftKey && (document.activeElement === last || !inside)) { e.preventDefault(); first.focus(); }
   };
   document.addEventListener("keydown", onKey);
-  setInert(true);
+  setInert(true, true);
   bg.onclick = e => { if (e.target === bg) bg.close(); };
   document.body.appendChild(bg);
+  SHEET = bg;
+  if (nav) navPush({sheet: nav}); else setBack();
   if (moving()) { G.from(bg, {autoAlpha: 0, duration: .22}); G.from(panel, {yPercent: 100, duration: .42, ease: "power3.out"}); }
   setTimeout(() => { const f = panel.querySelector("button"); if (f) f.focus({preventScroll: true}); }, 50);
   return bg;
 }
-function settings() {
+function settings(fromHistory) {
   const bg = sheet(`<h2 id="sh-t">Settings</h2>
     <section class="sh-sec" aria-labelledby="sh-dev"><h3 id="sh-dev">This device</h3><p class="sh-sub">Hides the desk here until the passcode is entered again.</p>
       <button class="btn danger" id="locknow" type="button">Lock Desk Buddy</button></section>
@@ -1899,7 +2003,7 @@ function settings() {
       <a class="linkrow" href="#lab" id="labl"><span class="lr-txt"><b>Lab archive</b><span>The paused forex research lab, read-only.</span></span>${CHEV}</a></section>
     <section class="sh-sec" aria-labelledby="sh-ab"><h3 id="sh-ab">About</h3>
       <p class="sh-sub">Research notes, not advice. Desk Buddy is read-only and never moves money. Days are Pacific time.</p></section>
-    <button class="btn outline" id="close" type="button">Close</button>`);
+    <button class="btn outline" id="close" type="button">Close</button>`, fromHistory ? null : {k: "settings"});
   bg.querySelector("#locknow").onclick = async () => { await bg.close(); lockApp(); };
   bg.querySelector("#labl").onclick = async e => { e.preventDefault(); await bg.close(); location.hash = "#lab"; };
   bg.querySelector("#close").onclick = () => bg.close();
@@ -1907,24 +2011,48 @@ function settings() {
 
 /* ---------- boot ---------- */
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
-NAV_STACK = [curHash()];
-// a small in-app stack: back (on-screen, browser, iOS edge-swipe) returns to the list at the same scroll position
-window.addEventListener("hashchange", e => {
-  const next = route(), prev = CUR_TAB, h = curHash();
-  let oldH = NAV_STACK[NAV_STACK.length - 1];
-  try { oldH = new URL(e.oldURL).hash || "#today"; } catch (err) {}
-  SCROLLS[oldH] = scrollY;
-  const popped = NAV_STACK.length > 1 && NAV_STACK[NAV_STACK.length - 2] === h;
-  if (popped) NAV_STACK.pop(); else { NAV_STACK.push(h); if (NAV_STACK.length > 30) NAV_STACK.shift(); }
+navReset();
+// hash moves (menu rows, links, Back across sections): a new entry, or a walk to one we already stamped
+window.addEventListener("hashchange", () => {
+  const next = route(), prev = CUR_TAB, h = curHash(), st = history.state, c = navCur();
+  if (c) c.y = scrollY;
+  let restore = 0;
+  if (navKnown(st)) { NAV_POS = st.i; NAV_STACK[NAV_POS].h = h; restore = NAV_STACK[NAV_POS].y || 0; }
+  else {
+    NAV_STACK = NAV_STACK.slice(0, NAV_POS + 1);
+    NAV_STACK.push({h, sector: next.tab === "today" && PEND_SECTOR ? PEND_SECTOR : "", sheet: null, y: 0});
+    NAV_POS = NAV_STACK.length - 1;
+    history.replaceState(navState(NAV_POS), "", h);
+  }
+  PEND_SECTOR = null;
+  const to = navCur();
+  if (SHEET && !to.sheet) SHEET._closeNow(true);
+  SECTOR = to.sector || "";
   const dir = TABS.includes(next.tab) && TABS.includes(prev) ? TABS.indexOf(next.tab) - TABS.indexOf(prev) : 0;
   $("#tip").hidden = true;
   if (SEARCH_OPEN) closeSearch(false);
   const fromMenu = MENU_OPEN;
   if (fromMenu) closeMenu({focus: false});
-  const restore = popped && SCROLLS[h] != null ? SCROLLS[h] : 0;
   render({dir: prev && dir ? dir : 0, fade: !dir, scroll: restore});
   if (fromMenu) { const b = !$("#topback").hidden ? $("#topback") : $("#menubtn"); b.focus({preventScroll: true}); }
   if (!moving()) scrollTo(0, restore);                        // animated renders restore inside paint()
+  if (to.sheet && !SHEET) openSheetFor(to.sheet);
+});
+// same-hash entries (sector filter, open sheet): popstate only; a hash move is left to hashchange above
+window.addEventListener("popstate", e => {
+  const c = navCur(), prevTab = CUR_TAB;
+  if (!c || curHash() !== c.h) return;
+  if (!SHEET) c.y = scrollY;
+  if (navKnown(e.state)) NAV_POS = e.state.i;
+  else {
+    NAV_STACK = NAV_STACK.slice(0, NAV_POS + 1);
+    NAV_STACK.push({h: curHash(), sector: SECTOR, sheet: null, y: scrollY});
+    NAV_POS = NAV_STACK.length - 1;
+    history.replaceState(navState(NAV_POS), "", curHash());
+  }
+  const w = SHEET && SHEET._wait;
+  navApply(prevTab, navCur().y);
+  if (w) w();
 });
 $("#topback").onclick = goBack;
 $("#menubtn").onclick = () => MENU_OPEN ? closeMenu() : openMenu();
