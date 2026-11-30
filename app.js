@@ -3,7 +3,7 @@
    plus the paused forex Lab as an archive. Research notes only: no buy buttons, no broker links, no order code. */
 const KEY_STORE = "deskbuddy_key";            // raw AES key, local to this device
 const KDF_STORE = "deskbuddy_kdf";
-const TABS = ["today", "news", "insider", "portfolio", "deepdives", "scorecard", "watchlist"];
+const TABS = ["today", "news", "crypto", "insider", "portfolio", "deepdives", "scorecard", "watchlist"];
 const OLD_ROUTES = {home: "today", feed: "today", bots: "today", learn: "today"};
 let DATA = null, ENVELOPE = null, UNLOCKED = false, OFFLINE = false, WL_FILTER = "all";
 let ENTRANCE = true;                          // one entrance per launch / unlock
@@ -320,7 +320,7 @@ const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^
 function blk(tab, title, sub, body, o = {}) {
   const id = `s-${tab}-${o.id || slug(title)}`;
   const head = o.bare ? "" : `<header class="blk-h ent"><h2 id="${id}-h" tabindex="-1">${esc(title)}${o.count != null ? `<span class="blk-n num">${esc(o.count)}</span>` : ""}</h2>${sub ? `<p class="blk-sub">${sub}</p>` : ""}</header>`;
-  return `<section class="blk" id="${id}" data-sec="${esc(title)}" data-chip="${esc(o.chip || title)}"${o.count != null ? ` data-count="${esc(o.count)}"` : ""}${o.bare ? "" : ` aria-labelledby="${id}-h"`}>${head}${body}</section>`;
+  return `<section class="blk" id="${id}"${o.hidden ? " hidden" : ""} data-sec="${esc(title)}" data-chip="${esc(o.chip || title)}"${o.count != null ? ` data-count="${esc(o.count)}"` : ""}${o.bare ? "" : ` aria-labelledby="${id}-h"`}>${head}${body}</section>`;
 }
 /* long text: clamp to a few lines with a "More" control; optional extra detail stays hidden behind the same control */
 let XID = 0;
@@ -470,11 +470,13 @@ function today() {
   const sub = `${esc(fullDate)}. Leads tell us where to look, never what to own.`;
   const insD = (INSIDER().days || [])[0], insN = insD ? insD.n_items : 0;
   const nd = (NEWS().days || [])[0], top = nd && nd.sections.flatMap(s => s.items)[0];
+  const cnN = (CRYPTO().items || []).length, cnTop = (CRYPTO().items || [])[0];
   const dd = (I.deepdives || [])[0], sc = I.scorecard || [], ahead = sc.filter(r => r.excess != null && r.excess > 0).length;
   const S = SIGNALS(), picks = signalsBody(leadIds);
   const desk = `<ul class="ledger links ent">
       <li><a href="${dd ? "#dd/" + encodeURIComponent(dd.id) : "#deepdives"}"><span class="k">Latest note</span><span class="v">${dd ? `${esc(dd.ticker)} ${verdictTag(dd.verdict)}` : "None yet"}</span>${CHEV}</a></li>
       <li><a href="#news"><span class="k">Top headline${top ? `<small>${esc(plain(top.headline))}</small>` : ""}</span><span class="v">${nd ? `<span class="num">${nd.n_items}</span> stories` : "None yet"}</span>${CHEV}</a></li>
+      ${cnTop ? `<li><a href="#crypto"><span class="k">Crypto, XRP first<small>${esc(plain(cnTop.headline))}</small></span><span class="v"><span class="num">${cnN}</span> stories</span>${CHEV}</a></li>` : ""}
       <li><a href="#insider"><span class="k">Insider filings</span><span class="v">${insN ? `<span class="num">${insN}</span> from ${esc(dateShort(insD.date))}` : "None yet"}</span>${CHEV}</a></li>
       <li><a href="#deepdives"><span class="k">Waiting for a note</span><span class="v num">${(I.queue || []).length}</span>${CHEV}</a></li>
       <li><a href="#scorecard"><span class="k">Picks vs SPY</span><span class="v">${sc.length ? `<span class="num">${ahead} of ${sc.length}</span> ahead` : "None yet"}</span>${CHEV}</a></li>
@@ -597,7 +599,7 @@ function sectorBar() {
   const L = DESK().sector_list || [];
   if (!L.length) return "";
   return `<div class="secbar ent" role="group" aria-label="Filter by sector"><div class="sb-in">
-    <button type="button" data-sector="" aria-pressed="${!SECTOR}">All</button>${L.map(x => `<button type="button" data-sector="${esc(x.name)}" aria-pressed="${SECTOR === x.name}">${esc(x.name)}<span class="num">${x.n}</span></button>`).join("")}</div></div>
+    <button type="button" data-sector="" aria-pressed="${!SECTOR}">All</button>${L.map(x => `<button type="button" data-sector="${esc(x.name)}" aria-pressed="${SECTOR === x.name}">${esc(x.name)}${x.n ? `<span class="num">${x.n}</span>` : ""}</button>`).join("")}</div></div>
     <div class="secnote" id="secnote" aria-live="polite" hidden></div>`;
 }
 function setSector(name, animate, nav = true) {      // nav: true = Back can undo it; "replace" = edit this entry; false = from history
@@ -629,7 +631,8 @@ function applySector(animate) {
     const here = new Set([...rows, ...leads].map(x => x.dataset.tk));
     const else_ = Object.keys(DESK().sectors || {}).filter(t => inSector(t, SECTOR) && !here.has(t)).sort();
     note.innerHTML = `<p><b>${esc(SECTOR)}</b>: ${nr ? `${nr} of ${rows.length} ranked name${rows.length === 1 ? "" : "s"}` : "no ranked names"}${nl ? `, ${nl} flagged` : ""}. <button type="button" class="clearsec">Show all sectors</button></p>
-      ${else_.length ? `<p class="else">Elsewhere on the desk: <span class="chips">${else_.map(tickerChip).join("")}</span></p>` : ""}`;
+      ${else_.length ? `<p class="else">Elsewhere on the desk: <span class="chips">${else_.map(tickerChip).join("")}</span></p>` : ""}
+      ${SECTOR === "Crypto" && (CRYPTO().items || []).length ? `<p class="else"><button type="button" class="clearsec" data-go="#crypto">Open crypto news</button></p>` : ""}`;
     note.hidden = false;
     note.querySelector(".clearsec").onclick = () => setSector("", true);
   }
@@ -639,6 +642,7 @@ function applySector(animate) {
   }
 }
 function openSector(name) {
+  if (name === "Crypto" && (CRYPTO().items || []).length && !Object.values(DESK().sectors || {}).some(t => t.includes("Crypto"))) { go("#crypto"); return; }
   if (CUR_TAB === "today" && route().tab === "today") { if (name !== SECTOR) setSector(name, true); landOn("s-today-picks", true); return; }
   PEND_SECTOR = name; go("#today", "s-today-picks");          // the new Today entry carries the filter; Back returns to where you were
 }
@@ -710,6 +714,7 @@ function go(hash, target) {
 function landOn(id, smooth) {
   const el = document.getElementById(id); if (!el) return;
   if (el.classList.contains("fx-out")) setSector("", false, "replace");
+  if (el.closest(".blk[hidden]") && CUR_TAB === "crypto") { CN_FILTER = "all"; cnApply(false); }
   if (el.matches("#siglist .sig[hidden]")) showAllRanking(true, false);
   const det = el.closest("details"); if (det) det.open = true;
   jumpTo(id, false, smooth);
@@ -720,7 +725,8 @@ function landOn(id, smooth) {
 }
 
 /* ---------- search: tickers, companies, sectors, headlines, filings, notes and flagged leads ---------- */
-const S_KIND = {ticker: "Ticker", sector: "Sector", note: "Deep-dive", news: "News", insider: "Insider", lead: "Flagged"};
+const S_KIND = {ticker: "Ticker", sector: "Sector", note: "Deep-dive", news: "News", crypto: "Crypto", insider: "Insider", lead: "Flagged"};
+const CN_WORDS = {XRP: "XRP Ripple XRPL RLUSD", BTC: "BTC Bitcoin", ETH: "ETH Ethereum ether", SOL: "SOL Solana"};
 function searchIndex() {
   const out = [], D = DESK(), seen = new Set(), add = e => out.push(e);
   const tk = t => {
@@ -734,7 +740,12 @@ function searchIndex() {
   (INV().leads || []).forEach(d => d.items.forEach(it => tk(leadTicker(it))));
   (INSIDER().days || []).forEach(d => d.sections.forEach(s => [...s.items, ...(s.notes || [])].forEach(it => (it.tickers || []).forEach(tk))));
   (NEWS().days || []).forEach(d => d.sections.forEach(s => s.items.forEach(it => (it.tickers || []).forEach(tk))));
-  (D.sector_list || []).forEach(x => add({k: "sector", label: x.name, sub: plural(x.n, "name"), hay: x.name, run: () => openSector(x.name)}));
+  (D.sector_list || []).forEach(x => add({k: "sector", label: x.name, sub: x.n ? plural(x.n, "name") : x.name === "Crypto" ? "Crypto news" : "", hay: x.name, run: () => openSector(x.name)}));
+  const CI = CRYPTO().items || [];
+  if (CI.length) add({k: "crypto", label: "Crypto news", sub: `${plural(CI.length, "headline")}, XRP first`, hay: "crypto news digital assets coins XRP Ripple Bitcoin BTC Ethereum ETH Solana SOL market regulation",
+    run: () => go("#crypto")});
+  CI.forEach((it, i) => add({k: "crypto", label: plain(it.headline), sub: [it.source ? plain(it.source) : "", (it.assets || []).join(", "), cnWhen(it.t)].filter(Boolean).join(" · "),
+    hay: `${plain(it.headline)} ${plain(it.source || "")} ${(it.assets || []).map(a => CN_WORDS[a] || a).join(" ")} crypto`, run: () => go("#crypto", cnId(i))}));
   (INV().deepdives || []).forEach(d => add({k: "note", label: `${d.ticker} deep-dive`, sub: [plain(d.company || ""), d.verdict ? VERDICT[d.verdict][0] : ""].filter(Boolean).join(" · "),
     hay: `${d.ticker} ${plain(d.company || "")} deep-dive note ${d.sector || ""}`, run: () => go("#dd/" + encodeURIComponent(d.id))}));
   (NEWS().days || []).forEach((d, di) => d.sections.forEach((s, si) => s.items.forEach((it, ii) => add({k: "news", label: plain(it.headline), sub: [it.source ? plain(it.source) : "", dayLabel(d.date)].filter(Boolean).join(" · "),
@@ -750,7 +761,7 @@ function searchIndex() {
   out.forEach(e => e.low = e.hay.toLowerCase());
   return out;
 }
-const S_ORDER = {ticker: 0, sector: 1, note: 2, news: 3, insider: 4, lead: 5};
+const S_ORDER = {ticker: 0, sector: 1, note: 2, news: 3, crypto: 3, insider: 4, lead: 5};
 function searchFind(q) {
   q = q.trim().toLowerCase();
   if (!q) return [];
@@ -1113,12 +1124,12 @@ document.addEventListener("load", e => {                      // tracking pixels
   const t = e.target;
   if (t instanceof HTMLImageElement && t.closest(".thumb") && t.naturalWidth && t.naturalWidth < (t.closest(".fav") ? 8 : 48)) thumbFail(t);
 }, true);
-function newsItem(it, label, id) {
+function newsItem(it, label, id, o = {}) {                     // o.meta: extra trusted HTML for the metadata row (time, tag)
   const url = newsUrl(it.url), m = url ? mediaOf(it.url, url) : {}, src = it.source ? plain(it.source) : m.site || (url ? hostOf(url) : "");
   const vid = m.kind === "video" && httpsOnly(m.img), mono = monoOf(src, url);
   const head = url ? `<a class="nh stretch" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(plain(it.headline))}<span class="sr"> (opens in a new tab${vid ? ", video" : ""})</span></a>`
     : `<span class="nh">${esc(plain(it.headline))}</span>`;
-  const meta = [src ? `<span class="news-src">${esc(src)}</span>` : "", label ? `<span>${esc(plain(label))}</span>` : ""].filter(Boolean).join('<span aria-hidden="true"> · </span>');
+  const meta = [src ? `<span class="news-src">${esc(src)}</span>` : "", label ? `<span>${esc(plain(label))}</span>` : "", o.meta || ""].filter(Boolean).join('<span aria-hidden="true"> · </span>') + (o.tag || "");
   // card hierarchy: bold headline, a two-line summary with "More", then one metadata row (source, time, tickers)
   return `<article class="news ent${url ? " card" : ""}${vid ? " video" : ""}"${id ? ` id="${esc(id)}"` : ""}>
     ${vid ? thumbHTML(m, mono, "t-wide") : ""}
@@ -1142,6 +1153,97 @@ function news() {
     return blk("news", title, sub, `<div class="newslist">${s.items.map((it, ii) => newsItem(it, s.label, newsId(di, si, ii))).join("")}</div>`,
       {id: `${d.date}-${si}`, chip: di === 0 ? name.replace(" briefing", "") : `${day.slice(0, 3)} ${name.split(" ")[0].toLowerCase()}`, count: n});
   }).join("")).join("") + notAdvice;
+}
+/* ---------- Crypto: public crypto headlines from the last three days, XRP first (the main holding), then Bitcoin,
+   Ethereum, Solana, market and regulation. Each item sits in exactly one section (the build picks it). The asset chips
+   filter this screen only; Today's sector filter is untouched. Research reading, no calls to act. ---------- */
+const CRYPTO = () => (DATA && DATA.crypto_news) || {items: []};
+const CN_SEC = [
+  ["xrp", "XRP and Ripple", "XRP", "Ripple, the XRP Ledger, RLUSD, and XRP regulation and ETF news. Your main holding."],
+  ["btc", "Bitcoin", "BTC", "Bitcoin price, flows and treasury news."],
+  ["eth", "Ethereum", "ETH", "Ethereum and ether news."],
+  ["sol", "Solana", "SOL", "Solana network and token news."],
+  ["market", "Market and regulation", "Market", "Broader crypto markets, policy and the rules."],
+];
+let CN_FILTER = "all";
+const cnId = i => `cn-${i}`;
+const cnSecOf = it => CN_SEC.some(s => s[0] === it.sec) ? it.sec : "market";
+function cnWhen(t) {                                              // clock time today, else the short date and time
+  const d = deskDay(t), today = deskDay(new Date());
+  if (d === today) return (Date.now() - new Date(t) < 3 * 3600000) ? ago(t) : timeOf(t);
+  return `${d === shiftDay(today, -1) ? "Yesterday" : shortDate(t)}, ${timeOf(t)}`;
+}
+function cnItem(it, i) {                                         // the News card, with the time and a quiet holding tag
+  return newsItem({...it, tickers: []}, "", cnId(i), {meta: `<time class="cn-t num" datetime="${esc(it.t)}">${esc(cnWhen(it.t))}</time>`,
+    tag: it.holding ? ` <span class="cn-hold">Your holding</span>` : ""});
+}
+function cnSecBody(list) {                                       // calm day blocks inside a section, only when it spans days
+  const days = new Set(list.map(x => deskDay(x.it.t)));
+  let last = null;
+  return `<div class="newslist">${list.map(x => {
+    const d = deskDay(x.it.t), h = days.size > 1 && d !== last ? `<p class="news-time cn-day">${esc(dayLabel(d, {weekday: "long"}))}</p>` : "";
+    last = d;
+    return h + cnItem(x.it, x.i);
+  }).join("")}</div>`;
+}
+function cnGroups() {
+  const items = CRYPTO().items || [], g = {};
+  items.forEach((it, i) => (g[cnSecOf(it)] = g[cnSecOf(it)] || []).push({it, i}));
+  return g;
+}
+function cnFilterBar(g) {                                        // a segmented filter (the sticky row below is for jumping)
+  const secs = CN_SEC.filter(s => (g[s[0]] || []).length);
+  if (secs.length < 2) return "";
+  return `<div class="seg cnseg ent" role="group" aria-label="Show news about"><span class="thumb" aria-hidden="true"></span>
+    <button type="button" data-cn="all" aria-pressed="${CN_FILTER === "all"}">All</button>${secs.map(s =>
+    `<button type="button" data-cn="${s[0]}" aria-pressed="${CN_FILTER === s[0]}" aria-label="${esc(s[1])}">${esc(s[2])}</button>`).join("")}</div>`;
+}
+function cnThumb(animate) {
+  const seg = $("#view .cnseg"); if (!seg) return;
+  const btn = seg.querySelector(`[data-cn="${CN_FILTER}"]`), th = seg.querySelector(".thumb"); if (!btn) return;
+  th.style.width = btn.offsetWidth + "px";
+  if (animate && moving()) track(G.to(th, {x: btn.offsetLeft, duration: .34, ease: "power3.out"}));
+  else if (G) G.set(th, {x: btn.offsetLeft}); else th.style.transform = `translateX(${btn.offsetLeft}px)`;
+}
+window.addEventListener("resize", () => { if (CUR_TAB === "crypto") cnThumb(false); });
+function cryptoView() {
+  const C = CRYPTO(), items = C.items || [], g = cnGroups();
+  if (CN_FILTER !== "all" && !(g[CN_FILTER] || []).length) CN_FILTER = "all";
+  const newest = items.reduce((a, it) => !a || it.t > a ? it.t : a, null);
+  const head = `<h1 class="page-title ent">Crypto</h1><p class="page-sub ent">Digital-asset news from the last three days, with XRP first.${newest ? ` Latest ${esc(ago(newest))}.` : ""}</p>`;
+  if (!items.length) return `${head}${blk("crypto", "Crypto news", "Public crypto headlines, refreshed with each desk update.",
+    `<div class="empty ent"><b>No crypto headlines right now.</b>The feeds are checked again with the next update.</div>`, {id: "empty"})}${notAdvice}`;
+  return head + cnFilterBar(g) + `<div class="jb-slot"></div>` + CN_SEC.filter(s => (g[s[0]] || []).length).map(([k, title, chip, sub]) =>
+    blk("crypto", title, esc(sub), cnSecBody(g[k]), {id: k, chip, count: g[k].length, hidden: CN_FILTER !== "all" && CN_FILTER !== k})).join("") + notAdvice;
+}
+function cnApply(animate) {
+  const secs = $$("#view .blk[id^='s-crypto-']");
+  $$("#view [data-cn]").forEach(b => b.setAttribute("aria-pressed", b.dataset.cn === CN_FILTER));
+  cnThumb(animate);
+  const swap = () => {
+    secs.forEach(s => s.hidden = CN_FILTER !== "all" && s.id !== "s-crypto-" + CN_FILTER);
+    orient(false);
+  };
+  if (!animate || !moving()) { swap(); return; }
+  const list = secs.filter(s => !s.hidden);
+  G.killTweensOf(secs);
+  track(G.to(list, {autoAlpha: 0, duration: .1, ease: "power1.in", onComplete: () => {
+    G.set(list, {clearProps: "opacity,visibility"});
+    swap();
+    const shown = secs.filter(s => !s.hidden);
+    track(G.fromTo(shown, {autoAlpha: 0, y: 12}, {autoAlpha: 1, y: 0, duration: .26, ease: "power2.out", clearProps: "transform,opacity,visibility"}));
+  }}));
+}
+function bindCrypto() {
+  cnThumb(false);
+  $$("#view [data-cn]").forEach(b => b.onclick = () => {
+    const f = b.dataset.cn === CN_FILTER && b.dataset.cn !== "all" ? "all" : b.dataset.cn;
+    if (f === CN_FILTER) return;
+    CN_FILTER = f;
+    const y = $("#view .cnseg"), top = y ? y.getBoundingClientRect().top + scrollY - 70 : 0;
+    cnApply(true);
+    if (scrollY > top) scrollTo(0, Math.max(0, top));             // keep the chips in view after the list changes
+  });
 }
 /* a tappable source row (deep-dive sources): thumbnail or favicon, title, host, opens in a new tab */
 function srcCard(u, raw, label) {
@@ -1470,7 +1572,7 @@ function bindLock() {
 const ORIENT = {secs: [], cur: null, bar: null, pick: null, hidden: new Set()};
 function orient(withReveal = true) {
   $$("#view .jumpbar").forEach(x => x.remove());
-  const secs = $$("#view .blk[data-sec]");
+  const secs = $$("#view .blk[data-sec]:not([hidden])");
   Object.assign(ORIENT, {secs, cur: null, bar: null, pick: null});
   if (secs.length >= 2) {
     const bar = document.createElement("nav");
@@ -1573,7 +1675,7 @@ function route(h) {
    Back, history.back() and the iOS edge-swipe all walk the same list. Hash moves go through hashchange; sector filters
    and sheets push same-hash entries that come back through popstate. Scroll is saved per entry, not per hash. */
 const READERS = {dd: 1, lab: 1};                                // reader layout: the back control replaces the menu button
-const TAB_LABEL = {today: "Today", news: "News", insider: "Insider", portfolio: "Portfolio", deepdives: "Deep-dives", scorecard: "Scorecard", watchlist: "Watchlist"};
+const TAB_LABEL = {today: "Today", news: "News", crypto: "Crypto", insider: "Insider", portfolio: "Portfolio", deepdives: "Deep-dives", scorecard: "Scorecard", watchlist: "Watchlist"};
 const NAV_SID = Math.random().toString(36).slice(2, 10);
 let NAV_STACK = [], NAV_POS = 0, PEND_SECTOR = null, SHEET = null;
 const curHash = () => location.hash || "#today";
@@ -1663,12 +1765,13 @@ function render(opts = {}) {
   const paint = () => {
     killView();
     if (!UNLOCKED || !DATA) { view.innerHTML = lockScreen(); bindLock(); CUR_TAB = null; ORIENT.secs = []; ORIENT.bar = null; setSub(""); document.body.classList.remove("jb-pinned"); return; }
-    view.innerHTML = rt.tab === "dd" ? reader(rt.id) : ({today, news, insider, portfolio, deepdives, scorecard, watchlist, lab}[rt.tab])();
+    view.innerHTML = rt.tab === "dd" ? reader(rt.id) : ({today, news, crypto: cryptoView, insider, portfolio, deepdives, scorecard, watchlist, lab}[rt.tab])();
     CUR_TAB = rt.tab;
     if (rt.tab === "scorecard") bindScore();
     if (rt.tab === "portfolio") bindPort();
     if (rt.tab === "watchlist") bindWatch();
     if (rt.tab === "today") bindToday();
+    if (rt.tab === "crypto") bindCrypto();
     if (rt.tab === "lab") bindLab();
     if (rt.tab === "dd") bindReader();
     $$("tr.go").forEach(tr => tr.onclick = e => { if (!e.target.closest("a")) location.hash = "#dd/" + encodeURIComponent(tr.dataset.dd); });
@@ -1710,6 +1813,7 @@ function setTitle(rt) {
 const NAV_ICO = {
   today: '<path d="M5 6.5h14M5 12h14M5 17.5h9"/>',
   news: '<path d="M5 5.5h11v12.5a1.5 1.5 0 0 0 1.5 1.5H6.5A1.5 1.5 0 0 1 5 18V5.5ZM16 9h3v9a1.5 1.5 0 0 1-3 0M8 9h5M8 12.5h5M8 16h3"/>',
+  crypto: '<ellipse cx="12" cy="6.5" rx="6.5" ry="2.8"/><path d="M5.5 6.5v5.5c0 1.5 2.9 2.8 6.5 2.8s6.5-1.3 6.5-2.8V6.5M5.5 12v5.5c0 1.5 2.9 2.8 6.5 2.8s6.5-1.3 6.5-2.8V12"/>',
   insider: '<path d="M4 9.5 12 5l8 4.5M6 10.5v6.5M10 10.5v6.5M14 10.5v6.5M18 10.5v6.5M4 19.5h16"/>',
   portfolio: '<path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5H12V3.5ZM15 3.9A8.5 8.5 0 0 1 20.1 9H15V3.9Z"/>',
   deepdives: '<path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5ZM14 3.5V8h4M9 12.5h6M9 16h4"/>',
@@ -1742,6 +1846,15 @@ function preview(k) {                                          // {meta, line, t
     const withImg = items.find(it => { const u = newsUrl(it.url); return u && httpsOnly(mediaOf(it.url, u).img); });
     const m = withImg ? mediaOf(withImg.url, newsUrl(withImg.url)) : null;
     return {meta: `${plural(d.n_items, "item")} · ${dayLabel(d.date)}`, line: first ? plain(first.headline) : "",
+      thumb: m ? thumbHTML(m, monoOf(withImg.source, withImg.url), "t-nm") : ""};
+  }
+  if (k === "crypto") {
+    const items = CRYPTO().items || [];
+    if (!items.length) return {line: "No crypto headlines right now.", meta: ""};
+    const latest = items.reduce((a, it) => !a || it.t > a.t ? it : a, null), nx = items.filter(it => it.holding).length;
+    const withImg = [latest, ...items].find(it => { const u = newsUrl(it.url); return u && httpsOnly(mediaOf(it.url, u).img); });
+    const m = withImg ? mediaOf(withImg.url, newsUrl(withImg.url)) : null;
+    return {meta: `${plural(items.length, "item")}${nx ? ` · ${nx} XRP` : ""} · ${ago(latest.t)}`, line: plain(latest.headline),
       thumb: m ? thumbHTML(m, monoOf(withImg.source, withImg.url), "t-nm") : ""};
   }
   if (k === "insider") {
@@ -1777,7 +1890,7 @@ function preview(k) {                                          // {meta, line, t
   }
   return {line: "Lock this device", meta: ""};
 }
-const NAV_MAIN = ["today", "news", "insider", "portfolio", "deepdives", "scorecard", "watchlist"];
+const NAV_MAIN = ["today", "news", "crypto", "insider", "portfolio", "deepdives", "scorecard", "watchlist"];
 function navSubs(name) {                                     // the open screen's sections, as calm indented rows
   const secs = ORIENT.secs.filter(s => s.isConnected);
   if (secs.length < 2) return "";
@@ -1799,7 +1912,7 @@ function renderMenu() {
   $("#nm-list").innerHTML = `<div class="nm-inner"><button class="nm-search nm-row" type="button" data-k="search">${navIco("search")}<span class="nm-txt"><span class="nm-name">Search the desk</span><span class="nm-prev">Tickers, companies, sectors, news</span></span></button>
     ${NAV_MAIN.map(k => navRow(k, cur)).join("")}
     ${secs.length ? `<div class="nm-div" role="separator"></div><div class="nm-secs" role="group" aria-labelledby="nm-sec-h"><p class="nm-cap" id="nm-sec-h">Browse by sector</p>
-      <div class="nm-sec-in">${secs.map(x => `<button type="button" class="nm-sec nm-row" data-sector-go="${esc(x.name)}">${esc(x.name)}<span class="num">${x.n}</span></button>`).join("")}</div></div>` : ""}
+      <div class="nm-sec-in">${secs.map(x => `<button type="button" class="nm-sec nm-row" data-sector-go="${esc(x.name)}">${esc(x.name)}${x.n ? `<span class="num">${x.n}</span>` : ""}</button>`).join("")}</div></div>` : ""}
     <div class="nm-div" role="separator"></div>${navRow("lab", cur)}${navRow("settings", cur)}</div>`;
   $("#nm-fresh").textContent = DATA ? (OFFLINE ? "Offline, updated " : "Updated ") + ago(DATA.generated_utc) : "";
 }
